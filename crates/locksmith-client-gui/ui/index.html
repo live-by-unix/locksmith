@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Locksmith</title>
+<style>
+ body{font-family:ui-monospace,Menlo,monospace;background:#0d1117;color:#c9d1d9;margin:24px}
+ h1{font-size:18px}h1 span{color:#58a6ff}
+ .card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px;margin-bottom:14px}
+ table{width:100%;border-collapse:collapse;font-size:13px}
+ th{text-align:left;color:#8b949e;padding:6px;border-bottom:1px solid #30363d}
+ td{padding:6px;border-bottom:1px solid #21262d}
+ .bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden;min-width:140px}
+ .bar>div{height:100%;background:#238636}
+ button{background:#238636;color:#fff;border:0;border-radius:6px;padding:4px 10px;font:inherit;font-size:12px;cursor:pointer;margin-right:4px}
+ button.sec{background:#30363d}button.danger{background:#da3633}
+ input{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:6px;font:inherit;font-size:13px}
+ .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+ .muted{color:#8b949e;font-size:12px}
+ .pill{padding:1px 8px;border-radius:10px;font-size:11px;background:#21262d}
+ .pill.active,.pill.seeding{background:#238636}.pill.paused,.pill.error{background:#da3633}
+</style>
+</head>
+<body>
+<h1><span>◆</span> Locksmith</h1>
+<div class="muted" id="info">starting…</div>
+<div class="card"><button onclick="start()">Start engine</button>
+ <span class="muted">loads config from ~/.config/locksmith/config.toml</span></div>
+<div class="card"><b>New download</b>
+ <div class="row">
+  <input id="src" size="46" placeholder="/path/file.smith or https://…/file.smith">
+  <input id="dest" size="26" placeholder="dest dir">
+  <input id="pass" size="14" placeholder="password">
+  <button onclick="dl()">Download</button>
+ </div></div>
+<h3>Downloads</h3><div class="card"><table id="dls"><thead><tr><th>Name</th><th>State</th><th>Progress</th><th></th></tr></thead><tbody></tbody></table></div>
+<h3>Seed</h3><div class="card">
+ <div class="row"><input id="sman" size="46" placeholder="/path/file.smith"><input id="sbase" size="26" placeholder="base dir"><input id="spass" size="14" placeholder="password"><button onclick="seed()">Seed</button></div>
+ <table id="sws" style="margin-top:10px"><thead><tr><th>Swarm</th><th>Name</th><th>Files</th><th>Size</th><th></th></tr></thead><tbody></tbody></table>
+</div>
+<script>
+const inv=(c,...a)=>window.__TAURI__.core.invoke(c,...a);
+const fmt=n=>{if(!n)return'0 B';const u=['B','KiB','MiB','GiB'];let i=0;while(n>=1024&&i<3){n/=1024;i++}return n.toFixed(i?1:0)+' '+u[i]};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function start(){try{await inv('gui_start');refresh()}catch(e){alert(e)}}
+async function refresh(){
+ try{const st=await inv('gui_status');$('info').textContent='node '+(st.node_id||'?').slice(0,12)+'… · '+(st.downloads||[]).length+' downloads · '+(st.peers||[]).length+' peers';}catch(e){$('info').textContent='engine not started'}
+ try{
+  const st=await inv('gui_status');
+  const list=st.downloads||[];
+  const tb=document.querySelector('#dls tbody');tb.innerHTML='';
+  for(const d of list){
+   const pct=d.total_bytes?Math.round(d.verified_bytes*100/d.total_bytes):0;
+   const tr=document.createElement('tr');
+   tr.innerHTML=`<td>${esc(d.name||d.id)}<div class="muted">${esc((d.id||'').slice(0,8))}…</div></td>
+    <td><span class="pill ${esc(d.state)}">${esc(d.state)}</span></td>
+    <td><div class="bar"><div style="width:${pct}%"></div></div><div class="muted">${pct}% · ${fmt(d.verified_bytes)}/${fmt(d.total_bytes)}</div></td><td></td>`;
+   const b=tr.lastElementChild;
+   if(d.state==='active')b.innerHTML+=`<button class="sec" onclick="ctl('${d.id}','pause')">Pause</button>`;
+   if(d.state==='paused')b.innerHTML+=`<button onclick="ctl('${d.id}','resume')">Resume</button>`;
+   if(d.state==='active'||d.state==='paused')b.innerHTML+=`<button class="danger" onclick="ctl('${d.id}','cancel')">Cancel</button>`;
+   b.innerHTML+=`<button class="sec" onclick="rm('${d.id}')">Remove</button>`;
+   tb.appendChild(tr);
+  }
+  if(!list.length)tb.innerHTML='<tr><td colspan="4" class="muted">no downloads</td></tr>';
+ }catch(e){}
+}
+async function ctl(id,a){const m={pause:'gui_pause',resume:'gui_resume',cancel:'gui_cancel'}[a];try{await inv(m,id)}catch(e){alert(e)}refresh()}
+async function rm(id){try{await inv('gui_remove',id)}catch(e){alert(e)}refresh()}
+async function dl(){try{await inv('gui_download',{source:$('src').value.trim(),dest:$('dest').value.trim()||null,password:$('pass').value||null,hash:null});$('src').value=''}catch(e){alert(e)}refresh()}
+async function seed(){try{await inv('gui_seed',{manifest:$('sman').value.trim(),base_dir:$('sbase').value.trim()||null,password:$('spass').value||null});$('sman').value=''}catch(e){alert(e)}refresh()}
+refresh();setInterval(refresh,2000);
+</script>
+</body>
+</html>

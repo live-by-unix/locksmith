@@ -320,3 +320,76 @@ async fn engine_lifecycle() -> Result<()> {
     assert_eq!(e2.list_downloads().len(), 0);
     Ok(())
 }
+
+/// Deterministic QUIC transport test: real QUIC session (no TCP fallback)
+/// between a PeerListener QUIC endpoint and connect_as_quic, then an actual
+/// piece request/response over the QUIC stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_piece_transfer() -> Result<()> {
+    use locksmith_crypto::identity::load_or_create;
+    use locksmith_engine::{swarm::build_auth, FileSwarmService};
+    use locksmith_peer::{connect_as_quic, PeerListener};
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    let files_dir = tmpdir("quic-files");
+    let seed_dir = tmpdir("quic-seed");
+    let client_dir = tmpdir("quic-client");
+    make_files(&files_dir, &[("payload.bin", 300_000)])?;
+    let manifest = create_manifest(
+        &[files_dir.join("payload.bin")],
+        &manifest_opts(vec![], vec![]),
+    )?;
+
+    // seeder side: listener + swarm service + QUIC endpoint
+    let seeder_id = Arc::new(load_or_create(&seed_dir)?);
+    let svc = FileSwarmService::new(manifest.clone(), files_dir.clone(), None, seeder_id.clone())?;
+    let (stx, mut srx) = mpsc::unbounded_channel();
+    let (etx, mut erx) = mpsc::unbounded_channel();
+    let listener = PeerListener::bind(
+        "127.0.0.1:0".parse()?,
+        seeder_id.clone(),
+        false,
+        8,
+        stx,
+        etx,
+        None,
+        None,
+    )
+    .await?;
+    listener.add_swarm(svc);
+    listener.start_quic(None, None).await?;
+
+    // drain session/event channels in background
+    tokio::spawn(async move { while srx.recv().await.is_some() {} });
+    tokio::spawn(async move { while erx.recv().await.is_some() {} });
+
+    // client side: QUIC dial + swarm auth + piece fetch
+    let client_id = Arc::new(load_or_create(&client_dir)?);
+    let auth = build_auth(&manifest, None, &client_id);
+    let (session, events) = connect_as_quic(
+        listener.local_addr,
+        client_id,
+        &manifest.swarm_id,
+        auth,
+        locksmith_protocol::CAP_SESSION_ENCRYPTION | locksmith_protocol::CAP_PEX,
+    )
+    .await?;
+    assert!(!session.peer_node_id().is_empty());
+    assert!(session.encrypted(), "session encryption not negotiated");
+
+    // fetch piece 0 of file 0 over QUIC and verify its hash
+    let piece = tokio::time::timeout(Duration::from_secs(15), session.request_piece(0, 0))
+        .await
+        .context("piece request timed out")??;
+    let got = hex::encode(locksmith_crypto::piece_hash(&piece));
+    assert_eq!(
+        got, manifest.files[0].piece_hashes[0],
+        "QUIC piece hash mismatch"
+    );
+
+    // (Authed events are emitted on the seeder side; the piece hash check
+    // above already proves the full QUIC session path end-to-end.)
+    drop(events);
+    Ok(())
+}

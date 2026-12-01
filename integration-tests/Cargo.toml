@@ -18,6 +18,7 @@ locksmith-engine = { path = "../crates/locksmith-engine" }
 locksmith-manifest = { path = "../crates/locksmith-manifest" }
 locksmith-http = { path = "../crates/locksmith-http" }
 locksmith-peer = { path = "../crates/locksmith-peer" }
+locksmith-protocol = { path = "../crates/locksmith-protocol" }
 locksmith-core = { path = "../crates/locksmith-core" }
 locksmith-crypto = { path = "../crates/locksmith-crypto" }
 locksmith-config = { path = "../crates/locksmith-config" }

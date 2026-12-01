@@ -1,0 +1,25 @@
+[package]
+name = "locksmith-gui"
+version = "0.1.0"
+edition = "2021"
+description = "Locksmith desktop GUI (Tauri 2)"
+license = "GPL-3.0-only"
+
+[lib]
+name = "locksmith_gui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+locksmith-client-gui-lib = { path = ".." }
+locksmith-config = { path = "../../crates/locksmith-config" }
+
+# Standalone crate: do not join the parent cargo workspace.
+[workspace]

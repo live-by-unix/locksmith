@@ -38,11 +38,13 @@ Last updated: initial implementation pass.
 - **QUIC transport** — implemented via quinn (UDP, TLS 1.3, ALPN `lsmq`).
   `PeerListener::start_quic` shares the TCP port; download dialing tries
   QUIC first with automatic TCP+TLS fallback (`network.quic_enabled`).
-- **GUI shell** — `locksmith-core` now serves a self-contained web
-  dashboard at `/` (and `/app`): downloads with live progress + controls,
-  swarm seeding, peer list, new-download form. Bearer-token auth on all
-  `/api/v1/*` endpoints; the page prompts for the token once. A native
-  Tauri shell remains future work.
+  Covered by `quic_piece_transfer` E2E test (real QUIC session + piece
+  fetch + hash verify).
+- **GUI shell** — two shells: (1) `locksmith-core` web dashboard at `/`
+  (live progress, controls, seeding, peers; bearer-token auth); (2) a
+  Tauri 2 scaffold at `crates/locksmith-client-gui/src-tauri` driving the
+  engine-backed `gui_*` commands — written but NOT yet compile-verified
+  (requires system webkit + `cargo tauri dev` to build).
 - **DHT** — functional but minimal: in-memory only, no persistence, no
   iterative `announce` gossip beyond direct sends, no malicious-peer
   defenses (no bucket eviction on bad RPCs, no RTT tracking).
@@ -50,8 +52,9 @@ Last updated: initial implementation pass.
   announce loops); no UDP tracker or scrape-only mode.
 - **LAN discovery** — dual-stack IPv4+IPv6 multicast; beacons are
   Ed25519-signed and forged beacons are dropped.
-- **DHT** — routing table + peer store persist to `dht_state.json`
-  (60s atomic snapshots); still no replication/anti-attack hardening.
+- **DHT** — routing table + peer store persist to `dht_state.json`;
+  unresponsive nodes are evicted on RPC timeout and peer stores are
+  bounded/deduped. Still no replication or RTT-based peer scoring.
 - **Multi-file HTTP mirrors** — `{path}` templating and base+relpath
   fallback only; no per-file mirror lists beyond that.
 - **End-to-end encrypted restricted swarms** — restricted auth works, but

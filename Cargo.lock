@@ -1608,6 +1608,7 @@ dependencies = [
  "locksmith-http",
  "locksmith-manifest",
  "locksmith-peer",
+ "locksmith-protocol",
  "locksmith-storage",
  "serde_json",
  "tokio",

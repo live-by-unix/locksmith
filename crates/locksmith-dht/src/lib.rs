@@ -384,8 +384,25 @@ impl Dht {
         let data = serde_json::to_vec(msg)?;
         self.socket.send_to(&data, addr).await?;
         match tokio::time::timeout(RPC_TIMEOUT, rx).await {
-            Ok(Ok(m)) if expect(&m) => Ok(m),
-            _ => anyhow::bail!("rpc timeout"),
+            Ok(Ok(m)) if expect(&m) => {
+                self.pending.remove(&key);
+                Ok(m)
+            }
+            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {
+                self.pending.remove(&key);
+                // Evict the unresponsive node: it stays out of future
+                // lookups until rediscovered via gossip.
+                self.evict_by_addr(addr);
+                anyhow::bail!("rpc timeout")
+            }
+        }
+    }
+
+    /// Remove any routing-table node whose socket address matches `addr`.
+    fn evict_by_addr(&self, addr: SocketAddr) {
+        let mut rt = self.routing.write();
+        for b in rt.buckets.iter_mut() {
+            b.nodes.retain(|n| n.socket() != Some(addr));
         }
     }
 
@@ -623,7 +640,18 @@ async fn handle_message(
         Msg::AnnouncePeer {
             info_hash, peer, ..
         } => {
-            peer_store.entry(info_hash).or_default().push(peer);
+            // Bound stored peers per info_hash and dedupe by addr:port so
+            // floods can't grow memory unboundedly.
+            let mut entry = peer_store.entry(info_hash).or_default();
+            if !entry
+                .iter()
+                .any(|p| p.addr == peer.addr && p.port == peer.port)
+            {
+                entry.push(peer);
+            }
+            if entry.len() > 100 {
+                entry.remove(0);
+            }
             None
         }
         Msg::Pong { .. } | Msg::FindNodeResp { .. } | Msg::GetPeersResp { .. } => {

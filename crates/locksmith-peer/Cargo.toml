@@ -27,7 +27,7 @@ ed25519-dalek.workspace = true
 x25519-dalek.workspace = true
 rand.workspace = true
 rcgen = "0.13"
-quinn = { version = "0.11", default-features = false, features = ["rustls-ring"] }
+quinn = { version = "0.11", default-features = false, features = ["rustls-ring", "runtime-tokio"] }
 async-trait.workspace = true
 parking_lot.workspace = true
 locksmith-protocol = { path = "../locksmith-protocol" }

@@ -105,10 +105,11 @@ pub fn build_server_config(cert_der: &[u8], key_der: &[u8]) -> Result<Arc<rustls
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let certs = vec![CertificateDer::from(cert_der.to_vec())];
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der.to_vec()));
-    let config = rustls::ServerConfig::builder()
+    let mut config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| PeerError::Tls(e.to_string()))?;
+    config.alpn_protocols = vec![crate::quic::QUIC_ALPN.to_vec()];
     Ok(Arc::new(config))
 }
 
