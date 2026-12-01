@@ -1,0 +1,26 @@
+[package]
+name = "locksmith-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Cryptographic primitives for Locksmith: hashing, Merkle trees, AES-GCM, Argon2id, Ed25519, X25519"
+
+[dependencies]
+sha2.workspace = true
+aes-gcm.workspace = true
+argon2.workspace = true
+hkdf.workspace = true
+rand.workspace = true
+rand_core.workspace = true
+ed25519-dalek.workspace = true
+x25519-dalek.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true

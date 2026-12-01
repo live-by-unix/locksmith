@@ -1,0 +1,50 @@
+# Implementation status (honest)
+
+Last updated: initial implementation pass.
+
+## Implemented & tested
+
+- `.smith` manifest format: create/inspect/verify/sign/password-protect/
+  unlock, path validation, size limits.
+- Crypto: SHA-256 (domain-separated piece hashes), Merkle tree+proofs,
+  AES-256-GCM session + content layers, Argon2id password envelopes,
+  Ed25519/X25519 identities persisted to `identity.key` (0600).
+- Protocol: length-prefixed framing (64 MiB cap), JSON control messages,
+  binary piece payloads, bitfields, caps/versioning.
+- Peer transport: TCP + TLS 1.3, Ed25519/X25519 handshake, encrypted
+  sessions, swarm auth (public/password/restricted), `PeerListener`,
+  `connect_as_downloader`, PEX messages.
+- Engine: download pipeline (scheduler → sources → verify → assemble),
+  seeding, pause/resume/cancel/remove/restart, SQLite persistence +
+  reconcile-on-boot, peer session registry.
+- Scheduler: rarest-first, leases, endgame duplicates, per-source stats.
+- HTTP: multi-mirror Range downloader, per-piece verify, health tracking.
+- Discovery: LAN multicast, bencode tracker client + minimal server, PEX
+  cache, minimal Kademlia DHT (UDP/JSON, no persistence/replication).
+- Front-ends: full CLI, working ratatui TUI, GUI backend command layer,
+  `locksmith-core` admin API (bearer auth, downloads/peers/swarms/seed).
+- Tests: unit tests in crypto/protocol/manifest/storage/scheduler/http/
+  peer; integration tests covering HTTP-mirror download, P2P seed→leecher
+  download, password-protected swarm, engine lifecycle — all passing.
+
+## Not implemented / partial
+
+- **QUIC transport** — spec'd, not implemented. TCP+TLS 1.3 only.
+- **GUI shell** — backend command crate is real; the Tauri/webview frontend
+  itself is not built (needs `tauri` app scaffold + system webkit).
+- **DHT** — functional but minimal: in-memory only, no persistence, no
+  iterative `announce` gossip beyond direct sends, no malicious-peer
+  defenses (no bucket eviction on bad RPCs, no RTT tracking).
+- **Tracker** — client + minimal in-memory server; no UDP tracker, no
+  scrape-only mode separation, no load balancing beyond round-robin.
+- **LAN discovery** — IPv4 multicast only; beacons carry no signature
+  (accept spoofed peers; swarm auth still gates access).
+- **Bandwidth limits** — config fields exist; enforcement is per-source
+  concurrency, not a token-bucket rate limiter.
+- **Multi-file HTTP mirrors** — `{path}` templating and base+relpath
+  fallback only; no per-file mirror lists beyond that.
+- **End-to-end encrypted restricted swarms** — restricted auth works, but
+  there is no forward-secret re-keying or member revocation protocol.
+- **Packaging** — no installers/pkgbuild/homebrew formula yet
+  (`packaging/` is a placeholder).
+- **CI** — workflow exists but has not been run on GitHub yet.

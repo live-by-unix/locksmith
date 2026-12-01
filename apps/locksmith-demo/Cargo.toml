@@ -1,0 +1,24 @@
+[package]
+name = "locksmith-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Locksmith demo tooling"
+
+[[bin]]
+name = "locksmith-demo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+uuid.workspace = true
+locksmith-config = { path = "../../crates/locksmith-config" }
+locksmith-engine = { path = "../../crates/locksmith-engine" }
+locksmith-manifest = { path = "../../crates/locksmith-manifest" }
+serde.workspace = true

@@ -1,0 +1,151 @@
+//! locksmith-discovery: LAN peer discovery via UDP multicast beacons.
+//!
+//! Nodes periodically announce `{node_id, listen_addr, swarms}` to a well-known
+//! multicast group and listen for announcements from peers on the same LAN.
+//! Discovered peers are returned as `DiscoveryEvent`s for the engine to connect.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use parking_lot::RwLock;
+use std::time::Duration;
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use tracing::{debug, warn};
+
+/// Well-known multicast group/port for LAN discovery.
+pub const MULTICAST_ADDR: &str = "239.77.77.77:7846";
+const BEACON_INTERVAL: Duration = Duration::from_secs(10);
+const GROUP_TTL: u32 = 1; // link-local only
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Beacon {
+    /// Protocol magic + version.
+    pub magic: u32,
+    pub node_id: String,
+    /// "ip:port" this node accepts P2P connections on.
+    pub listen: String,
+    /// Swarm ids this node seeds or is interested in.
+    #[serde(default)]
+    pub swarms: Vec<String>,
+    /// Unix timestamp seconds.
+    pub ts: i64,
+}
+
+pub const BEACON_MAGIC: u32 = 0x4c53_4d31; // "LSM1"
+
+#[derive(Debug, Clone)]
+pub enum DiscoveryEvent {
+    /// A peer announced itself on the LAN.
+    Peer { node_id: String, addr: SocketAddr, swarms: Vec<String> },
+    /// Our own beacon failed to send.
+    SendFailed(String),
+}
+
+/// Start LAN discovery. Returns a receiver of peer announcements.
+/// `local_swarms` is a closure returning the swarm ids we currently serve —
+/// call `LanDiscovery::update_swarms` instead for dynamic updates.
+pub async fn start(
+    node_id: String,
+    listen_addr: SocketAddr,
+    swarms: Vec<String>,
+) -> Result<(LanDiscovery, mpsc::UnboundedReceiver<DiscoveryEvent>)> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let disc = LanDiscovery {
+        node_id,
+        listen_addr,
+        swarms: std::sync::Arc::new(parking_lot::RwLock::new(swarms)),
+        tx,
+    };
+    disc.spawn().await?;
+    Ok((disc, rx))
+}
+
+pub struct LanDiscovery {
+    node_id: String,
+    listen_addr: SocketAddr,
+    swarms: Arc<RwLock<Vec<String>>>,
+    tx: mpsc::UnboundedSender<DiscoveryEvent>,
+}
+
+impl LanDiscovery {
+    /// Update the swarm list announced in beacons.
+    pub fn update_swarms(&self, swarms: Vec<String>) {
+        *self.swarms.write() = swarms;
+    }
+
+    async fn spawn(&self) -> Result<()> {
+        let bind: SocketAddr = "0.0.0.0:0".parse()?;
+        let sock = UdpSocket::bind(bind).await?;
+        sock.set_broadcast(true)?;
+
+        // Join the multicast group on all IPv4 interfaces.
+        let mcast: SocketAddr = MULTICAST_ADDR.parse()?;
+        if let std::net::IpAddr::V4(v4) = mcast.ip() {
+            let _ = sock.join_multicast_v4(v4, std::net::Ipv4Addr::UNSPECIFIED);
+        }
+        let _ = sock.set_multicast_ttl_v4(GROUP_TTL);
+
+        let sock = Arc::new(sock);
+        let swarms_tx = self.swarms.clone();
+        let node_id = self.node_id.clone();
+        let listen = self.listen_addr;
+        let tx = self.tx.clone();
+
+        // Receiver loop.
+        {
+            let sock = sock.clone();
+            let tx = tx.clone();
+            let my_id = node_id.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                loop {
+                    match sock.recv_from(&mut buf).await {
+                        Ok((n, _src)) => {
+                            if let Ok(b) = serde_json::from_slice::<Beacon>(&buf[..n]) {
+                                if b.magic != BEACON_MAGIC || b.node_id == my_id {
+                                    continue;
+                                }
+                                if let Ok(addr) = b.listen.parse::<SocketAddr>() {
+                                    let _ = tx.send(DiscoveryEvent::Peer {
+                                        node_id: b.node_id,
+                                        addr,
+                                        swarms: b.swarms,
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            warn!(error=%e, "lan discovery recv error");
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                    }
+                }
+            });
+        }
+
+        // Beacon loop.
+        tokio::spawn(async move {
+            let dest: SocketAddr = MULTICAST_ADDR.parse().unwrap();
+            loop {
+                let beacon = Beacon {
+                    magic: BEACON_MAGIC,
+                    node_id: node_id.clone(),
+                    listen: listen.to_string(),
+                    swarms: swarms_tx.read().clone(),
+                    ts: chrono::Utc::now().timestamp(),
+                };
+                if let Ok(data) = serde_json::to_vec(&beacon) {
+                    if let Err(e) = sock.send_to(&data, dest).await {
+                        debug!(error=%e, "lan beacon send failed");
+                    }
+                }
+                tokio::time::sleep(BEACON_INTERVAL).await;
+            }
+        });
+        Ok(())
+    }
+}

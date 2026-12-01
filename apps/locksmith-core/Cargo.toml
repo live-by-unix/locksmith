@@ -1,0 +1,21 @@
+[package]
+name = "locksmith-core-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Locksmith Core executable"
+
+[[bin]]
+name = "locksmith-core"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true
+locksmith-core = { path = "../../crates/locksmith-core" }
+anyhow.workspace = true
+clap.workspace = true
+tracing-subscriber.workspace = true
+locksmith-config = { path = "../../crates/locksmith-config" }

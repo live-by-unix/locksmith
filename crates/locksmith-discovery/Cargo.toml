@@ -1,0 +1,25 @@
+[package]
+name = "locksmith-discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "LAN multicast peer discovery"
+
+[dependencies]
+tokio.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+bytes.workspace = true
+socket2 = "0.5"
+rand.workspace = true
+chrono.workspace = true
+locksmith-protocol = { path = "../locksmith-protocol" }
+parking_lot.workspace = true

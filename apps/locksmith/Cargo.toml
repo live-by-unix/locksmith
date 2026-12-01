@@ -1,0 +1,23 @@
+[package]
+name = "locksmith"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Locksmith Client executable"
+
+[[bin]]
+name = "locksmith"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing-subscriber.workspace = true
+locksmith-client-cli = { path = "../../crates/locksmith-client-cli" }
+locksmith-client-tui = { path = "../../crates/locksmith-client-tui" }
+locksmith-client-gui-lib = { path = "../../crates/locksmith-client-gui" }

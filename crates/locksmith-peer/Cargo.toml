@@ -1,0 +1,33 @@
+[package]
+name = "locksmith-peer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Locksmith peer protocol implementation over TCP/TLS and QUIC"
+
+[dependencies]
+tokio.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+futures.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+ed25519-dalek.workspace = true
+x25519-dalek.workspace = true
+rand.workspace = true
+rcgen = "0.13"
+async-trait.workspace = true
+parking_lot.workspace = true
+locksmith-protocol = { path = "../locksmith-protocol" }
+locksmith-crypto = { path = "../locksmith-crypto" }

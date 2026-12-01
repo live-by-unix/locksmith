@@ -1,0 +1,37 @@
+[package]
+name = "locksmith-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Locksmith transfer engine: orchestrates sources, verification, persistence"
+
+[dependencies]
+tokio.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+futures.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+dashmap.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+base64.workspace = true
+async-trait.workspace = true
+locksmith-protocol = { path = "../locksmith-protocol" }
+locksmith-crypto = { path = "../locksmith-crypto" }
+locksmith-manifest = { path = "../locksmith-manifest" }
+locksmith-storage = { path = "../locksmith-storage" }
+locksmith-http = { path = "../locksmith-http" }
+locksmith-scheduler = { path = "../locksmith-scheduler" }
+locksmith-peer = { path = "../locksmith-peer" }
+locksmith-discovery = { path = "../locksmith-discovery" }
+locksmith-config = { path = "../locksmith-config" }

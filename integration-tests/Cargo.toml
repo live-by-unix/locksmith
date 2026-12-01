@@ -1,0 +1,25 @@
+[package]
+name = "locksmith-integration-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+hex.workspace = true
+locksmith-engine = { path = "../crates/locksmith-engine" }
+locksmith-manifest = { path = "../crates/locksmith-manifest" }
+locksmith-http = { path = "../crates/locksmith-http" }
+locksmith-peer = { path = "../crates/locksmith-peer" }
+locksmith-core = { path = "../crates/locksmith-core" }
+locksmith-crypto = { path = "../crates/locksmith-crypto" }
+locksmith-config = { path = "../crates/locksmith-config" }
+locksmith-storage = { path = "../crates/locksmith-storage" }
+tracing-subscriber.workspace = true

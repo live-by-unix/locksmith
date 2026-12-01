@@ -1,0 +1,20 @@
+[package]
+name = "locksmith-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Locksmith wire protocol: framing, messages, version negotiation"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+bytes.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+futures.workspace = true

@@ -1,0 +1,80 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/locksmith-protocol",
+    "crates/locksmith-crypto",
+    "crates/locksmith-manifest",
+    "crates/locksmith-storage",
+    "crates/locksmith-http",
+    "crates/locksmith-scheduler",
+    "crates/locksmith-peer",
+    "crates/locksmith-dht",
+    "crates/locksmith-tracker",
+    "crates/locksmith-pex",
+    "crates/locksmith-discovery",
+    "crates/locksmith-config",
+    "crates/locksmith-api",
+    "crates/locksmith-engine",
+    "crates/locksmith-client-cli",
+    "crates/locksmith-client-tui",
+    "crates/locksmith-client-gui",
+    "crates/locksmith-core",
+    "apps/locksmith",
+    "apps/locksmith-core",
+    "apps/locksmith-demo",
+    "integration-tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/live-by-unix/locksmith"
+authors = ["live-by-unix"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10"
+aes-gcm = "0.10"
+argon2 = "0.5"
+hkdf = "0.12"
+rand = "0.8"
+rand_core = { version = "0.6", features = ["getrandom"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+clap = { version = "4", features = ["derive", "env"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2"] }
+rustls = { version = "0.23", features = ["ring"] }
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
+bytes = "1"
+futures = "0.3"
+async-trait = "0.1"
+parking_lot = "0.12"
+dashmap = "6"
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "cors"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+toml = "0.8"
+hex = "0.4"
+base64 = "0.22"
+zeroize = { version = "1", features = ["derive"] }
+getrandom = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1

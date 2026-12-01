@@ -1,0 +1,23 @@
+[package]
+name = "locksmith-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "HTTP/HTTPS multi-mirror piece downloader with range requests"
+
+[dependencies]
+reqwest.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+bytes.workspace = true
+futures.workspace = true
+sha2.workspace = true
+hex.workspace = true
+parking_lot.workspace = true
+locksmith-protocol = { path = "../locksmith-protocol" }
+locksmith-crypto = { path = "../locksmith-crypto" }
