@@ -7,11 +7,11 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use locksmith_config::{Config, EngineConfig};
 use locksmith_engine::Engine;
-use locksmith_manifest::{
-    create_manifest, protect_document, sign_document, verify_files_on_disk,
-    CreateOptions, SmithDocument,
-};
 use locksmith_manifest::AccessModeInfo;
+use locksmith_manifest::{
+    create_manifest, protect_document, sign_document, verify_files_on_disk, CreateOptions,
+    SmithDocument,
+};
 
 #[derive(Parser)]
 #[command(name = "locksmith", version, about = "Locksmith — decentralized encrypted file distribution", long_about = None)]
@@ -184,7 +184,9 @@ pub fn config_path(cli: &Cli) -> PathBuf {
         return PathBuf::from(p);
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".locksmith").join("locksmith.toml")
+    PathBuf::from(home)
+        .join(".locksmith")
+        .join("locksmith.toml")
 }
 
 /// Helper: resolve password from flag, env, or interactive prompt.
@@ -229,7 +231,19 @@ pub async fn run(cli: Cli) -> Result<i32> {
     let cfg_path = config_path(&cli);
     let cli_data_dir = cli.data_dir.clone();
     match cli.command {
-        Commands::Create { inputs, out, piece_size, name, password, encrypt, access, allowed_keys, http, trackers, sign } => {
+        Commands::Create {
+            inputs,
+            out,
+            piece_size,
+            name,
+            password,
+            encrypt,
+            access,
+            allowed_keys,
+            http,
+            trackers,
+            sign,
+        } => {
             if inputs.is_empty() {
                 anyhow::bail!("no inputs");
             }
@@ -269,29 +283,48 @@ pub async fn run(cli: Cli) -> Result<i32> {
             };
             let mut doc = doc;
             if sign {
-                let data_dir = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+                let data_dir = std::env::var("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| PathBuf::from("."));
                 let dd = data_dir.join(".locksmith");
                 sign_document(&mut doc, &dd)?;
             }
             let out_path = out.unwrap_or_else(|| {
-                PathBuf::from(format!("{}.smith", doc.manifest().map(|m| m.name.clone()).unwrap_or_else(|_| "swarm".into())))
+                PathBuf::from(format!(
+                    "{}.smith",
+                    doc.manifest()
+                        .map(|m| m.name.clone())
+                        .unwrap_or_else(|_| "swarm".into())
+                ))
             });
             doc.write_to(&out_path)?;
             if json {
-                println!("{}", serde_json::json!({"ok": true, "path": out_path, "kind": doc.kind}));
+                println!(
+                    "{}",
+                    serde_json::json!({"ok": true, "path": out_path, "kind": doc.kind})
+                );
             } else {
                 println!("created {} (kind={})", out_path.display(), doc.kind);
             }
             Ok(0)
         }
-        Commands::Download { source, hash, dest, password } => {
+        Commands::Download {
+            source,
+            hash,
+            dest,
+            password,
+        } => {
             let (engine, ecfg) = open_engine(&cfg_path, cli_data_dir.as_ref()).await?;
             let dest_dir = dest.unwrap_or_else(|| ecfg.default_download_dir());
             let pw = resolve_password(password, "swarm")?;
             let id = if source.starts_with("http://") || source.starts_with("https://") {
-                engine.download_url(&source, hash.as_deref(), dest_dir).await?
+                engine
+                    .download_url(&source, hash.as_deref(), dest_dir)
+                    .await?
             } else {
-                engine.download_smith(Path::new(&source), dest_dir, pw).await?
+                engine
+                    .download_smith(Path::new(&source), dest_dir, pw)
+                    .await?
             };
             // wait for completion (bounded)
             let id = wait_for_download(&engine, &id, std::time::Duration::from_secs(600)).await?;
@@ -304,12 +337,21 @@ pub async fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Commands::Seed { manifest, path, password } => {
+        Commands::Seed {
+            manifest,
+            path,
+            password,
+        } => {
             let (engine, _ecfg) = open_engine(&cfg_path, cli_data_dir.as_ref()).await?;
             let doc = SmithDocument::from_file(&manifest)?;
             let pw = resolve_password(password, "swarm")?;
             let (m, used_pw) = unlock_doc(doc, pw.clone())?;
-            let base = path.unwrap_or_else(|| manifest.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")));
+            let base = path.unwrap_or_else(|| {
+                manifest
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("."))
+            });
             let swarm_id = engine.seed_swarm(m, base, used_pw).await?;
             println!("seeding swarm {swarm_id}");
             // run until ctrl-c
@@ -340,11 +382,20 @@ pub async fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Commands::Verify { manifest, path, password } => {
+        Commands::Verify {
+            manifest,
+            path,
+            password,
+        } => {
             let doc = SmithDocument::from_file(&manifest)?;
             let pw = resolve_password(password, "manifest")?;
             let (m, _) = unlock_doc(doc, pw)?;
-            let base = path.unwrap_or_else(|| manifest.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")));
+            let base = path.unwrap_or_else(|| {
+                manifest
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("."))
+            });
             let errors = verify_files_on_disk(&m, &base)?;
             if errors.is_empty() {
                 println!("OK: all files verified");
@@ -356,7 +407,11 @@ pub async fn run(cli: Cli) -> Result<i32> {
                 Ok(1)
             }
         }
-        Commands::Unlock { manifest, out, password } => {
+        Commands::Unlock {
+            manifest,
+            out,
+            password,
+        } => {
             let doc = SmithDocument::from_file(&manifest)?;
             let pw = resolve_password(password, "manifest")?;
             let out_path = out.unwrap_or_else(|| manifest.with_extension("unlocked.smith"));
@@ -378,7 +433,9 @@ pub async fn run(cli: Cli) -> Result<i32> {
                 let pw = pw.context("password required to sign protected manifest")?;
                 doc = doc.unlock(&pw)?;
             }
-            let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+            let home = std::env::var("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("."));
             sign_document(&mut doc, &home.join(".locksmith"))?;
             doc.write_to(&manifest)?;
             println!("signed {}", manifest.display());
@@ -397,7 +454,10 @@ pub async fn run(cli: Cli) -> Result<i32> {
                     println!("{}", serde_json::to_string_pretty(&list)?);
                 } else {
                     for s in &list {
-                        println!("{}  {:<10} {:>12} / {:<12} {} ({})", s.id, s.state, s.verified_bytes, s.total_bytes, s.name, s.dest_dir);
+                        println!(
+                            "{}  {:<10} {:>12} / {:<12} {} ({})",
+                            s.id, s.state, s.verified_bytes, s.total_bytes, s.name, s.dest_dir
+                        );
                     }
                 }
             }
@@ -408,13 +468,21 @@ pub async fn run(cli: Cli) -> Result<i32> {
             let peers = engine.connected_peers();
             let filtered: Vec<_> = peers
                 .into_iter()
-                .filter(|p| swarm.as_ref().map(|s| p.swarm_id.as_deref() == Some(s.as_str())).unwrap_or(true))
+                .filter(|p| {
+                    swarm
+                        .as_ref()
+                        .map(|s| p.swarm_id.as_deref() == Some(s.as_str()))
+                        .unwrap_or(true)
+                })
                 .collect();
             if json {
                 println!("{}", serde_json::to_string_pretty(&filtered)?);
             } else {
                 for p in &filtered {
-                    println!("{}  {}  swarm={:?} alive={}", p.node_id, p.addr, p.swarm_id, p.alive);
+                    println!(
+                        "{}  {}  swarm={:?} alive={}",
+                        p.node_id, p.addr, p.swarm_id, p.alive
+                    );
                 }
             }
             Ok(0)
@@ -469,12 +537,24 @@ pub async fn run(cli: Cli) -> Result<i32> {
             } else {
                 println!("swarm {} sources:", s.swarm_id);
                 for src in &s.sources {
-                    println!("  {} {} bytes={} ok={} fail={} lat={:.0}ms score={:.2}",
-                        src.kind, src.id, src.bytes, src.requests_ok, src.requests_failed, src.avg_latency_ms, src.score);
+                    println!(
+                        "  {} {} bytes={} ok={} fail={} lat={:.0}ms score={:.2}",
+                        src.kind,
+                        src.id,
+                        src.bytes,
+                        src.requests_ok,
+                        src.requests_failed,
+                        src.avg_latency_ms,
+                        src.score
+                    );
                 }
                 println!("peers: {}", s.peers);
-                println!("progress: {}/{} pieces ({}%)", s.completed_pieces, s.total_pieces,
-                    if s.total_pieces>0 {s.completed_pieces*100/s.total_pieces} else {0});
+                println!(
+                    "progress: {}/{} pieces ({}%)",
+                    s.completed_pieces,
+                    s.total_pieces,
+                    s.completed_pieces.saturating_mul(100) / s.total_pieces.max(1)
+                );
             }
             Ok(0)
         }
@@ -490,7 +570,10 @@ pub async fn run(cli: Cli) -> Result<i32> {
     }
 }
 
-async fn open_engine(cfg_path: &PathBuf, data_dir: Option<&PathBuf>) -> Result<(Engine, EngineConfig)> {
+async fn open_engine(
+    cfg_path: &PathBuf,
+    data_dir: Option<&PathBuf>,
+) -> Result<(Engine, EngineConfig)> {
     let cfg = Config::load_or_default(cfg_path)?;
     let mut ecfg = EngineConfig::from_config(&cfg);
     if let Some(d) = data_dir {
@@ -500,7 +583,10 @@ async fn open_engine(cfg_path: &PathBuf, data_dir: Option<&PathBuf>) -> Result<(
     Ok((engine, ecfg))
 }
 
-fn unlock_doc(doc: SmithDocument, pw: Option<String>) -> Result<(locksmith_manifest::Manifest, Option<String>)> {
+fn unlock_doc(
+    doc: SmithDocument,
+    pw: Option<String>,
+) -> Result<(locksmith_manifest::Manifest, Option<String>)> {
     match doc.kind.as_str() {
         "protected" => {
             let pw = pw.context("password required")?;
@@ -520,10 +606,23 @@ fn print_manifest(m: &locksmith_manifest::Manifest, json: bool) {
         println!("piece_size: {}", m.piece_size);
         println!("files: {}", m.files.len());
         for f in &m.files {
-            println!("  {:>12}  {} pieces={} sha256={}", f.size, f.path, f.piece_hashes.len(), &f.sha256[..16]);
+            println!(
+                "  {:>12}  {} pieces={} sha256={}",
+                f.size,
+                f.path,
+                f.piece_hashes.len(),
+                &f.sha256[..16]
+            );
         }
-        println!("sources: http={} trackers={}", m.sources.http.len(), m.sources.trackers.len());
-        println!("access: {:?} encryption={}", m.access.mode, m.encryption.enabled);
+        println!(
+            "sources: http={} trackers={}",
+            m.sources.http.len(),
+            m.sources.trackers.len()
+        );
+        println!(
+            "access: {:?} encryption={}",
+            m.access.mode, m.encryption.enabled
+        );
     }
 }
 
@@ -533,14 +632,23 @@ fn print_status(s: &locksmith_engine::DownloadStatus, json: bool) {
         return;
     }
     println!("{} {}", s.id, s.name);
-    println!("  state={} progress={}/{} pieces ({} bytes/{} bytes)",
-        s.state, s.completed_pieces, s.total_pieces, s.verified_bytes, s.total_bytes);
+    println!(
+        "  state={} progress={}/{} pieces ({} bytes/{} bytes)",
+        s.state, s.completed_pieces, s.total_pieces, s.verified_bytes, s.total_bytes
+    );
     for src in &s.sources {
-        println!("  src {:<10} bytes={} ok={} fail={}", src.id, src.bytes, src.requests_ok, src.requests_failed);
+        println!(
+            "  src {:<10} bytes={} ok={} fail={}",
+            src.id, src.bytes, src.requests_ok, src.requests_failed
+        );
     }
 }
 
-async fn wait_for_download(engine: &Engine, id: &str, timeout: std::time::Duration) -> Result<String> {
+async fn wait_for_download(
+    engine: &Engine,
+    id: &str,
+    timeout: std::time::Duration,
+) -> Result<String> {
     let start = std::time::Instant::now();
     loop {
         if let Some(s) = engine.get_download(id) {
@@ -564,7 +672,9 @@ fn apply_config_set(cfg: &mut Config, kv: &str) -> Result<()> {
         ["general", "piece_size"] => cfg.general.piece_size = value.parse()?,
         ["general", "max_downloads"] => cfg.general.max_downloads = value.parse()?,
         ["network", "dht_enabled"] => cfg.network.dht_enabled = value == "true" || value == "1",
-        ["network", "lan_discovery_enabled"] => cfg.network.lan_discovery_enabled = value == "true" || value == "1",
+        ["network", "lan_discovery_enabled"] => {
+            cfg.network.lan_discovery_enabled = value == "true" || value == "1"
+        }
         ["network", "listen_addr"] => cfg.network.listen_addr = value.to_string(),
         ["bandwidth", "download_limit"] => cfg.bandwidth.download_limit = value.parse()?,
         ["bandwidth", "upload_limit"] => cfg.bandwidth.upload_limit = value.parse()?,

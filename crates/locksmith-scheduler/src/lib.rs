@@ -22,7 +22,10 @@ pub struct PieceKey {
 
 impl PieceKey {
     pub fn new(file_index: u32, piece_index: u64) -> Self {
-        Self { file_index, piece_index }
+        Self {
+            file_index,
+            piece_index,
+        }
     }
 }
 
@@ -167,23 +170,25 @@ impl PieceScheduler {
 
     /// Register or update a source's availability. `bitfields[file]` is a
     /// byte vector (LSB-first bits) covering that file's pieces.
-    pub fn set_source_availability(
-        &self,
-        source: SourceId,
-        bitfields: &[Vec<u8>],
-    ) {
+    pub fn set_source_availability(&self, source: SourceId, bitfields: &[Vec<u8>]) {
         let mut inner = self.inner.lock();
-        let SchedulerInner { availability, sources, .. } = &mut *inner;
+        let SchedulerInner {
+            availability,
+            sources,
+            ..
+        } = &mut *inner;
         // remove this source from all availability sets first
         for set in availability.values_mut() {
             set.remove(&source);
         }
-        let state = sources.entry(source.clone()).or_insert_with(|| SourceState {
-            availability: vec![Vec::new(); self.piece_counts.len()],
-            in_flight: 0,
-            stats: SourceStats::default(),
-            latency_ema: 0.0,
-        });
+        let state = sources
+            .entry(source.clone())
+            .or_insert_with(|| SourceState {
+                availability: vec![Vec::new(); self.piece_counts.len()],
+                in_flight: 0,
+                stats: SourceStats::default(),
+                latency_ema: 0.0,
+            });
         for (fi, bf) in bitfields.iter().enumerate() {
             if fi >= self.piece_counts.len() {
                 break;
@@ -261,8 +266,7 @@ impl PieceScheduler {
     }
 
     pub fn endgame(&self) -> bool {
-        (self.remaining() as usize) <= self.config.endgame_threshold
-            && self.remaining() > 0
+        (self.remaining() as usize) <= self.config.endgame_threshold && self.remaining() > 0
     }
 
     /// Pick the next piece to fetch and the best source for it.
@@ -320,23 +324,22 @@ impl PieceScheduler {
             // rarest-first: lowest availability wins; tie-break by lowest key
             let better = match &best {
                 None => true,
-                Some((bk, ba, _)) => {
-                    avail_count < *ba
-                        || (avail_count == *ba && key < bk)
-                }
+                Some((bk, ba, _)) => avail_count < *ba || (avail_count == *ba && key < bk),
             };
             if better {
                 best = Some((*key, avail_count, 0.0));
             }
         }
 
-        let Some((key, _, _)) = best else { return None };
+        let (key, _, _) = best?;
 
         // choose source for this key
         let sources = inner.availability.get(&key)?;
         let mut best_src: Option<(SourceId, f64)> = None;
         for s in sources.iter() {
-            let Some(st) = inner.sources.get(s) else { continue };
+            let Some(st) = inner.sources.get(s) else {
+                continue;
+            };
             if st.in_flight >= self.config.max_requests_per_source {
                 continue;
             }
@@ -451,10 +454,17 @@ pub struct SchedulerRegistry {
 
 impl SchedulerRegistry {
     pub fn new() -> Self {
-        Self { schedulers: Mutex::new(HashMap::new()), seq: AtomicU64::new(0) }
+        Self {
+            schedulers: Mutex::new(HashMap::new()),
+            seq: AtomicU64::new(0),
+        }
     }
 
-    pub fn create(&self, piece_counts: Vec<u64>, config: SchedulerConfig) -> (String, Arc<PieceScheduler>) {
+    pub fn create(
+        &self,
+        piece_counts: Vec<u64>,
+        config: SchedulerConfig,
+    ) -> (String, Arc<PieceScheduler>) {
         let id = format!("sched-{}", self.seq.fetch_add(1, Ordering::Relaxed));
         let s = Arc::new(PieceScheduler::new(piece_counts, config));
         self.schedulers.lock().insert(id.clone(), s.clone());

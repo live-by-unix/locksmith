@@ -129,6 +129,7 @@ impl TrackerClient {
     }
 
     /// Announce to `url` for `swarm_id`. Returns peers other than ourselves.
+    #[allow(clippy::too_many_arguments)]
     pub async fn announce(
         &self,
         url: &str,
@@ -232,7 +233,15 @@ impl TrackerClient {
         let mut all = Vec::new();
         for url in urls {
             match self
-                .announce(url, swarm_id, node_id, listen_addr, "started", downloaded, left)
+                .announce(
+                    url,
+                    swarm_id,
+                    node_id,
+                    listen_addr,
+                    "started",
+                    downloaded,
+                    left,
+                )
                 .await
             {
                 Ok(r) => {
@@ -301,7 +310,10 @@ fn handle_tracker_request(state: &TrackerState, req: &str) -> String {
         .collect();
     let info_hash = params.get("info_hash").cloned().unwrap_or_default();
     let peer_id = params.get("peer_id").cloned().unwrap_or_default();
-    let event = params.get("event").cloned().unwrap_or_else(|| "none".into());
+    let event = params
+        .get("event")
+        .cloned()
+        .unwrap_or_else(|| "none".into());
 
     {
         let mut swarms = state.swarms.write();
@@ -310,15 +322,24 @@ fn handle_tracker_request(state: &TrackerState, req: &str) -> String {
             peers.remove(&peer_id);
         } else {
             let port: u16 = params.get("port").and_then(|p| p.parse().ok()).unwrap_or(0);
-            let ip = params.get("ip").cloned().unwrap_or_else(|| "127.0.0.1".into());
+            let ip = params
+                .get("ip")
+                .cloned()
+                .unwrap_or_else(|| "127.0.0.1".into());
             peers.insert(
                 peer_id.clone(),
                 TrackerPeerInfo {
                     node_id: peer_id.clone(),
                     addr: format!("{ip}:{port}"),
                     port,
-                    uploaded: params.get("uploaded").and_then(|v| v.parse().ok()).unwrap_or(0),
-                    downloaded: params.get("downloaded").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    uploaded: params
+                        .get("uploaded")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0),
+                    downloaded: params
+                        .get("downloaded")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0),
                     left: params.get("left").and_then(|v| v.parse().ok()).unwrap_or(0),
                     event: event.clone(),
                     last_seen: chrono::Utc::now(),
@@ -391,13 +412,7 @@ fn bencode(v: &BVal) -> String {
             keys.sort();
             let inner: String = keys
                 .iter()
-                .map(|k| {
-                    format!(
-                        "{}:{}",
-                        k.len(),
-                        String::from_utf8_lossy(k)
-                    ) + &bencode(&map[*k])
-                })
+                .map(|k| format!("{}:{}", k.len(), String::from_utf8_lossy(k)) + &bencode(&map[*k]))
                 .collect();
             format!("d{inner}e")
         }

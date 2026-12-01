@@ -7,7 +7,10 @@ use locksmith_config::{Config, EngineConfig};
 use locksmith_core::{CoreConfig, CoreServer};
 
 #[derive(Parser)]
-#[command(name = "locksmith-core", about = "Locksmith headless distribution server")]
+#[command(
+    name = "locksmith-core",
+    about = "Locksmith headless distribution server"
+)]
 struct Args {
     /// Path to locksmith.toml.
     #[arg(long)]

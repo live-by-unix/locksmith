@@ -4,9 +4,9 @@
 //! Tauri (or other) shell calls these. Every function drives the real
 //! engine — status is never simulated.
 
-use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::path::PathBuf;
 use tokio::sync::RwLock;
 
 use locksmith_config::EngineConfig;
@@ -21,7 +21,10 @@ pub struct GuiBackend {
 
 impl GuiBackend {
     pub fn new(config: EngineConfig) -> Self {
-        GuiBackend { engine: RwLock::new(None), config }
+        GuiBackend {
+            engine: RwLock::new(None),
+            config,
+        }
     }
 
     async fn engine(&self) -> Result<Engine> {
@@ -60,13 +63,16 @@ impl GuiBackend {
     /// POST /download {source, dest?, password?}
     pub async fn download(&self, req: DownloadRequest) -> Result<serde_json::Value> {
         let e = self.engine().await?;
-        let dest = req.dest.unwrap_or_else(|| e.config().default_download_dir());
+        let dest = req
+            .dest
+            .unwrap_or_else(|| e.config().default_download_dir());
         let source = req.source.clone();
         let pw = req.password.clone();
         let id = if source.starts_with("http://") || source.starts_with("https://") {
             e.download_url(&source, req.hash.as_deref(), dest).await?
         } else {
-            e.download_smith(std::path::Path::new(&source), dest, pw).await?
+            e.download_smith(std::path::Path::new(&source), dest, pw)
+                .await?
         };
         Ok(serde_json::json!({"id": id}))
     }
@@ -82,9 +88,12 @@ impl GuiBackend {
             }
             _ => (doc.into_manifest()?, req.password.clone()),
         };
-        let base = req
-            .base_dir
-            .unwrap_or_else(|| PathBuf::from(&req.manifest).parent().map(|p| p.to_path_buf()).unwrap_or_default());
+        let base = req.base_dir.unwrap_or_else(|| {
+            PathBuf::from(&req.manifest)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default()
+        });
         let swarm = e.seed_swarm(m, base, pw).await?;
         Ok(serde_json::json!({"swarm_id": swarm}))
     }
@@ -110,7 +119,11 @@ impl GuiBackend {
         self.engine().await?.remove(id)
     }
 
-    pub async fn inspect(&self, manifest: &str, password: Option<String>) -> Result<serde_json::Value> {
+    pub async fn inspect(
+        &self,
+        manifest: &str,
+        password: Option<String>,
+    ) -> Result<serde_json::Value> {
         let doc = SmithDocument::from_file(std::path::Path::new(manifest))?;
         match doc.kind.as_str() {
             "protected" => {

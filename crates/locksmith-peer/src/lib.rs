@@ -15,29 +15,26 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures::StreamExt;
-use locksmith_crypto::session::{derive_session_keys, SessionCipher};
+use locksmith_crypto::session::SessionCipher;
 use locksmith_crypto::{hex_decode, hex_encode, node_id_from_bytes, Identity, X25519Identity};
 use locksmith_protocol::{
-    self as proto, AccessMode, Bitfield, ControlMessage, Hello, Pex, PeerKind,
-    CAP_PEX, CAP_SESSION_ENCRYPTION, PROTOCOL_VERSION,
+    self as proto, Bitfield, ControlMessage, Hello, PeerKind, Pex, CAP_PEX, CAP_SESSION_ENCRYPTION,
+    PROTOCOL_VERSION,
 };
 pub use locksmith_protocol::{Auth, AuthResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::TlsConnector;
-use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum PeerError {
@@ -179,7 +176,10 @@ pub enum PeerEvent {
     /// Peer sent HAVE for a piece.
     Have { file_index: u32, piece_index: u64 },
     /// Peer sent a PEX list.
-    Pex { swarm_id: String, peers: Vec<PexPeerInfo> },
+    Pex {
+        swarm_id: String,
+        peers: Vec<PexPeerInfo>,
+    },
     /// Peer disconnected or errored.
     Closed { reason: String },
     /// Auth completed; swarm_id now known.
@@ -187,6 +187,9 @@ pub enum PeerEvent {
 }
 
 // ---------- session ----------
+
+/// Pending piece-request waiters keyed by (file_index, piece_index).
+type PendingMap = Arc<Mutex<HashMap<(u32, u64), Vec<oneshot::Sender<Result<Bytes>>>>>>;
 
 /// An established, authenticated peer session. One per connection.
 pub struct PeerSession {
@@ -199,7 +202,7 @@ pub struct PeerSession {
     /// outbound frames
     out_tx: mpsc::UnboundedSender<Outbound>,
     /// pending piece requests: (file,piece) -> sender
-    pending: Arc<Mutex<HashMap<(u32, u64), Vec<oneshot::Sender<Result<Bytes>>>>>>,
+    pending: PendingMap,
     encrypted: bool,
     /// our bitfield for this swarm (set after auth)
     our_bitfield: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -210,12 +213,28 @@ pub struct PeerSession {
 
 #[derive(Debug)]
 enum Outbound {
+    #[allow(dead_code)] // reserved for raw frame passthrough
     Control(ControlMessage),
-    Piece { file_index: u32, piece_index: u64, data: Bytes },
+    Piece {
+        file_index: u32,
+        piece_index: u64,
+        data: Bytes,
+    },
+    #[allow(dead_code)]
     Raw(u8, Vec<u8>),
 }
 
 impl PeerSession {
+    /// Peer's Ed25519 public key (hex) from the handshake.
+    pub fn peer_ed25519(&self) -> &str {
+        &self.peer_ed25519
+    }
+
+    /// Whether the session channel is encrypted.
+    pub fn encrypted(&self) -> bool {
+        self.encrypted
+    }
+
     pub fn peer_node_id(&self) -> &str {
         &self.peer_node_id
     }
@@ -236,9 +255,7 @@ impl PeerSession {
     }
 
     fn send_out(&self, msg: Outbound) -> Result<()> {
-        self.out_tx
-            .send(msg)
-            .map_err(|_| PeerError::Closed)
+        self.out_tx.send(msg).map_err(|_| PeerError::Closed)
     }
 
     pub async fn send_control(&self, msg: ControlMessage) -> Result<()> {
@@ -246,9 +263,9 @@ impl PeerSession {
     }
 
     pub async fn send_goodbye(&self, reason: &str) -> Result<()> {
-        self.send_out(Outbound::Control(ControlMessage::Goodbye(
-            proto::Goodbye { reason: reason.into() },
-        )))
+        self.send_out(Outbound::Control(ControlMessage::Goodbye(proto::Goodbye {
+            reason: reason.into(),
+        })))
     }
 
     /// Request a piece; resolves when the peer's Piece frame arrives.
@@ -256,9 +273,10 @@ impl PeerSession {
         let key = (file_index, piece_index);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().entry(key).or_default().push(tx);
-        self.send_out(Outbound::Control(ControlMessage::Request(
-            proto::Request { file_index, piece_index },
-        )))?;
+        self.send_out(Outbound::Control(ControlMessage::Request(proto::Request {
+            file_index,
+            piece_index,
+        })))?;
         match tokio::time::timeout(Duration::from_secs(120), rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(PeerError::Closed),
@@ -303,17 +321,21 @@ struct SessionKeys {
 }
 
 fn session_context(node_a: &str, node_b: &str) -> Vec<u8> {
-    let (lo, hi) = if node_a <= node_b { (node_a, node_b) } else { (node_b, node_a) };
+    let (lo, hi) = if node_a <= node_b {
+        (node_a, node_b)
+    } else {
+        (node_b, node_a)
+    };
     format!("locksmith/session/v1:{lo}:{hi}").into_bytes()
 }
 
-fn derive_pair(
-    shared: &[u8; 32],
-    our_node: &str,
-    peer_node: &str,
-) -> ([u8; 32], [u8; 32]) {
+fn derive_pair(shared: &[u8; 32], our_node: &str, peer_node: &str) -> ([u8; 32], [u8; 32]) {
     // deterministic: smaller node id is "a"
-    let (a, b) = if our_node <= peer_node { (our_node, peer_node) } else { (peer_node, our_node) };
+    let (a, b) = if our_node <= peer_node {
+        (our_node, peer_node)
+    } else {
+        (peer_node, our_node)
+    };
     let ctx = session_context(a, b);
     let salt = sha256_ctx(&ctx);
     locksmith_crypto::session::derive_key_pair(
@@ -395,7 +417,11 @@ where
             encrypted: true,
         }
     } else {
-        SessionKeys { send: SessionCipher::new([0u8;32], b"none"), recv: SessionCipher::new([0u8;32], b"none"), encrypted: false }
+        SessionKeys {
+            send: SessionCipher::new([0u8; 32], b"none"),
+            recv: SessionCipher::new([0u8; 32], b"none"),
+            encrypted: false,
+        }
     };
     Ok((peer_hello, keys, x25519))
 }
@@ -444,20 +470,45 @@ where
     let peer_addr = local_addr; // approximate; real addr passed by listener
 
     // read Auth (encrypted if negotiated)
-    let auth = read_control_maybe_encrypted(&mut stream, &mut keys.recv, &mut keys.send, true).await?;
+    let auth =
+        read_control_maybe_encrypted(&mut stream, &mut keys.recv, &mut keys.send, true).await?;
     let ControlMessage::Auth(auth) = auth else {
         return Err(PeerError::Handshake("expected AUTH".into()));
     };
     if auth.swarm_id != service.swarm_id() {
-        let res = AuthResult { ok: false, reason: Some("wrong swarm".into()), server_nonce: None, server_sig: None };
-        send_control_maybe_encrypted(&mut stream, &mut keys.send, &mut keys.recv, true, ControlMessage::AuthResult(res)).await?;
+        let res = AuthResult {
+            ok: false,
+            reason: Some("wrong swarm".into()),
+            server_nonce: None,
+            server_sig: None,
+        };
+        send_control_maybe_encrypted(
+            &mut stream,
+            &mut keys.send,
+            &mut keys.recv,
+            true,
+            ControlMessage::AuthResult(res),
+        )
+        .await?;
         return Err(PeerError::AuthRejected("wrong swarm".into()));
     }
     let auth_res = match service.authorize(&auth) {
         Ok(r) => r,
-        Err(reason) => AuthResult { ok: false, reason: Some(reason), server_nonce: None, server_sig: None },
+        Err(reason) => AuthResult {
+            ok: false,
+            reason: Some(reason),
+            server_nonce: None,
+            server_sig: None,
+        },
     };
-    send_control_maybe_encrypted(&mut stream, &mut keys.send, &mut keys.recv, true, ControlMessage::AuthResult(auth_res.clone())).await?;
+    send_control_maybe_encrypted(
+        &mut stream,
+        &mut keys.send,
+        &mut keys.recv,
+        true,
+        ControlMessage::AuthResult(auth_res.clone()),
+    )
+    .await?;
     if !auth_res.ok {
         return Err(PeerError::AuthRejected(auth_res.reason.unwrap_or_default()));
     }
@@ -494,9 +545,10 @@ enum SessionRole {
 }
 
 /// Shared session loop after auth: reads frames, dispatches.
+#[allow(clippy::too_many_arguments)]
 async fn run_session<S>(
-    mut stream: S,
-    mut keys: SessionKeys,
+    stream: S,
+    keys: SessionKeys,
     peer_hello: Hello,
     node_id: String,
     peer_addr: SocketAddr,
@@ -508,8 +560,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outbound>();
-    let pending: Arc<Mutex<HashMap<(u32, u64), Vec<oneshot::Sender<Result<Bytes>>>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let our_bitfield = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let peer_bitfield = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -523,10 +574,17 @@ where
         while let Some(out) = out_rx.recv().await {
             let res = match out {
                 Outbound::Control(m) => {
-                    let payload = match proto::encode_control(&m) { Ok(p)=>p, Err(_)=>break };
+                    let payload = match proto::encode_control(&m) {
+                        Ok(p) => p,
+                        Err(_) => break,
+                    };
                     write_encrypted_frame(&mut wr, &mut cipher, m.msg_type(), &payload).await
                 }
-                Outbound::Piece { file_index, piece_index, data } => {
+                Outbound::Piece {
+                    file_index,
+                    piece_index,
+                    data,
+                } => {
                     let payload = proto::encode_piece_payload(file_index, piece_index, &data);
                     write_encrypted_frame(&mut wr, &mut cipher, proto::msg::PIECE, &payload).await
                 }
@@ -579,7 +637,11 @@ where
 
     alive.store(false, std::sync::atomic::Ordering::Relaxed);
     let _ = event_tx.send(PeerEvent::Closed {
-        reason: result.as_ref().err().map(|e| e.to_string()).unwrap_or_else(|| "closed".into()),
+        reason: result
+            .as_ref()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "closed".into()),
     });
     drop(session.out_tx);
     let _ = writer.await;
@@ -591,9 +653,9 @@ async fn reader_loop<S>(
     rd: &mut S,
     recv_cipher: &mut SessionCipher,
     encrypted: bool,
-    pending: &Arc<Mutex<HashMap<(u32, u64), Vec<oneshot::Sender<Result<Bytes>>>>>>,
+    pending: &PendingMap,
     peer_bitfield: &Arc<Mutex<Vec<Vec<u8>>>>,
-    our_bitfield: &Arc<Mutex<Vec<Vec<u8>>>>,
+    _our_bitfield: &Arc<Mutex<Vec<Vec<u8>>>>,
     event_tx: &mpsc::UnboundedSender<PeerEvent>,
     role: &SessionRole,
     out_tx: &mpsc::UnboundedSender<Outbound>,
@@ -626,7 +688,11 @@ where
                 let sender = {
                     let mut p = pending.lock();
                     p.get_mut(&(fi, pi)).and_then(|v| {
-                        if v.is_empty() { None } else { Some(v.remove(0)) }
+                        if v.is_empty() {
+                            None
+                        } else {
+                            Some(v.remove(0))
+                        }
                     })
                 };
                 if let Some(tx) = sender {
@@ -674,7 +740,10 @@ where
                     let peers = p
                         .peers
                         .into_iter()
-                        .map(|x| PexPeerInfo { addr: x.addr, node_id: x.node_id })
+                        .map(|x| PexPeerInfo {
+                            addr: x.addr,
+                            node_id: x.node_id,
+                        })
                         .collect();
                     let _ = event_tx.send(PeerEvent::Pex {
                         swarm_id: p.swarm_id,
@@ -711,7 +780,7 @@ where
             _ => {
                 // unknown or unexpected type: ignore control-ish, error on piece
                 if ty != proto::msg::CHOKE && ty != proto::msg::UNCHOKE {
-                    tracing::trace!(ty,"ignoring frame type");
+                    tracing::trace!(ty, "ignoring frame type");
                 }
             }
         }
@@ -763,7 +832,6 @@ pub struct PeerListener {
     identity: Arc<Identity>,
     tls_acceptor: Option<TlsAcceptor>,
     services: Arc<Mutex<HashMap<String, Arc<dyn SwarmService>>>>,
-    max_connections: usize,
     sem: Arc<Semaphore>,
     /// callback to deliver established sessions to the engine
     session_tx: mpsc::UnboundedSender<Arc<PeerSession>>,
@@ -796,7 +864,6 @@ impl PeerListener {
             identity,
             tls_acceptor,
             services,
-            max_connections,
             sem,
             session_tx,
             event_tx,
@@ -886,7 +953,10 @@ async fn handle_inbound(
     // single service. Solution: do handshake here, read Auth, then pick service.
     // To keep it simpler: handshake inside a two-phase flow.
     let mut io: Box<dyn AsyncReadWrite> = if let Some(acc) = tls_acceptor {
-        let tls = acc.accept(stream).await.map_err(|e| PeerError::Tls(e.to_string()))?;
+        let tls = acc
+            .accept(stream)
+            .await
+            .map_err(|e| PeerError::Tls(e.to_string()))?;
         Box::new(tls)
     } else {
         Box::new(stream)
@@ -904,7 +974,9 @@ async fn handle_inbound(
     let node_id = node_id_from_bytes(&hex_decode(&peer_hello.ed25519_pub)?);
 
     // Phase 2: read Auth (encrypted)
-    let auth = read_control_maybe_encrypted(&mut io, &mut keys.recv, &mut keys.send, keys.encrypted).await?;
+    let auth =
+        read_control_maybe_encrypted(&mut io, &mut keys.recv, &mut keys.send, keys.encrypted)
+            .await?;
     let ControlMessage::Auth(auth) = auth else {
         return Err(PeerError::Handshake("expected AUTH".into()));
     };
@@ -914,21 +986,53 @@ async fn handle_inbound(
         svcs.get(&auth.swarm_id).cloned()
     };
     let Some(service) = service else {
-        let res = AuthResult { ok:false, reason:Some("unknown swarm".into()), server_nonce:None, server_sig:None };
-        send_control_maybe_encrypted(&mut io, &mut keys.send, &mut keys.recv, keys.encrypted, ControlMessage::AuthResult(res)).await?;
+        let res = AuthResult {
+            ok: false,
+            reason: Some("unknown swarm".into()),
+            server_nonce: None,
+            server_sig: None,
+        };
+        send_control_maybe_encrypted(
+            &mut io,
+            &mut keys.send,
+            &mut keys.recv,
+            keys.encrypted,
+            ControlMessage::AuthResult(res),
+        )
+        .await?;
         return Err(PeerError::AuthRejected("unknown swarm".into()));
     };
     let auth_res = match service.authorize(&auth) {
         Ok(r) => r,
-        Err(reason) => AuthResult { ok:false, reason:Some(reason), server_nonce:None, server_sig:None },
+        Err(reason) => AuthResult {
+            ok: false,
+            reason: Some(reason),
+            server_nonce: None,
+            server_sig: None,
+        },
     };
-    send_control_maybe_encrypted(&mut io, &mut keys.send, &mut keys.recv, keys.encrypted, ControlMessage::AuthResult(auth_res.clone())).await?;
+    send_control_maybe_encrypted(
+        &mut io,
+        &mut keys.send,
+        &mut keys.recv,
+        keys.encrypted,
+        ControlMessage::AuthResult(auth_res.clone()),
+    )
+    .await?;
     if !auth_res.ok {
         return Err(PeerError::AuthRejected(auth_res.reason.unwrap_or_default()));
     }
     // send bitfield
-    send_control_maybe_encrypted(&mut io, &mut keys.send, &mut keys.recv, keys.encrypted,
-        ControlMessage::Bitfield(Bitfield { files: service.bitfields() })).await?;
+    send_control_maybe_encrypted(
+        &mut io,
+        &mut keys.send,
+        &mut keys.recv,
+        keys.encrypted,
+        ControlMessage::Bitfield(Bitfield {
+            files: service.bitfields(),
+        }),
+    )
+    .await?;
 
     // Phase 3: run session — but run_session owns stream; our `io` is a Box.
     // We need concrete type for split. Box<dyn AsyncReadWrite> supports split? tokio::io::split needs AsyncRead+AsyncWrite — Box<dyn> implements both if trait object does. Define trait.
@@ -950,6 +1054,7 @@ async fn handle_inbound(
 pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncReadWrite for T {}
 
+#[allow(clippy::too_many_arguments)]
 async fn run_session_boxed(
     stream: Box<dyn AsyncReadWrite>,
     keys: SessionKeys,
@@ -962,8 +1067,7 @@ async fn run_session_boxed(
     session_tx: mpsc::UnboundedSender<Arc<PeerSession>>,
 ) -> Result<()> {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outbound>();
-    let pending: Arc<Mutex<HashMap<(u32, u64), Vec<oneshot::Sender<Result<Bytes>>>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let our_bitfield = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let peer_bitfield = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -975,10 +1079,17 @@ async fn run_session_boxed(
         while let Some(out) = out_rx.recv().await {
             let res = match out {
                 Outbound::Control(m) => {
-                    let payload = match proto::encode_control(&m) { Ok(p)=>p, Err(_)=>break };
+                    let payload = match proto::encode_control(&m) {
+                        Ok(p) => p,
+                        Err(_) => break,
+                    };
                     write_encrypted_frame(&mut wr, &mut cipher, m.msg_type(), &payload).await
                 }
-                Outbound::Piece { file_index, piece_index, data } => {
+                Outbound::Piece {
+                    file_index,
+                    piece_index,
+                    data,
+                } => {
                     let payload = proto::encode_piece_payload(file_index, piece_index, &data);
                     write_encrypted_frame(&mut wr, &mut cipher, proto::msg::PIECE, &payload).await
                 }
@@ -986,7 +1097,9 @@ async fn run_session_boxed(
                     write_encrypted_frame(&mut wr, &mut cipher, ty, &payload).await
                 }
             };
-            if res.is_err() { break; }
+            if res.is_err() {
+                break;
+            }
         }
         let _ = wr.shutdown().await;
     });
@@ -1012,13 +1125,25 @@ async fn run_session_boxed(
     let mut recv_cipher = keys.recv;
     let out_tx2 = session.out_tx.clone();
     let result = reader_loop(
-        &mut rd, &mut recv_cipher, keys.encrypted, &pending, &peer_bitfield,
-        &our_bitfield, &event_tx, &role, &out_tx2,
-    ).await;
+        &mut rd,
+        &mut recv_cipher,
+        keys.encrypted,
+        &pending,
+        &peer_bitfield,
+        &our_bitfield,
+        &event_tx,
+        &role,
+        &out_tx2,
+    )
+    .await;
 
     alive.store(false, std::sync::atomic::Ordering::Relaxed);
     let _ = event_tx.send(PeerEvent::Closed {
-        reason: result.as_ref().err().map(|e| e.to_string()).unwrap_or_else(|| "closed".into()),
+        reason: result
+            .as_ref()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "closed".into()),
     });
     drop(session.out_tx.clone());
     let _ = writer.await;
@@ -1038,7 +1163,10 @@ pub async fn connect_as_downloader(
     let stream = TcpStream::connect(addr).await?;
     let tls_cfg = build_client_config()?;
     let tls = TlsConnector::from(tls_cfg)
-        .connect(rustls::pki_types::ServerName::try_from("locksmith.local").unwrap(), stream)
+        .connect(
+            rustls::pki_types::ServerName::try_from("locksmith.local").unwrap(),
+            stream,
+        )
         .await
         .map_err(|e| PeerError::Tls(e.to_string()))?;
 
@@ -1061,7 +1189,13 @@ pub async fn connect_as_downloader(
         write_frame(&mut keys_stream, proto::msg::AUTH, &payload).await?;
     }
     // read auth result
-    let ar = read_control_maybe_encrypted(&mut keys_stream, &mut keys.recv, &mut keys.send, keys.encrypted).await?;
+    let ar = read_control_maybe_encrypted(
+        &mut keys_stream,
+        &mut keys.recv,
+        &mut keys.send,
+        keys.encrypted,
+    )
+    .await?;
     let ControlMessage::AuthResult(res) = ar else {
         return Err(PeerError::Handshake("expected AUTH_RESULT".into()));
     };
@@ -1069,15 +1203,20 @@ pub async fn connect_as_downloader(
         return Err(PeerError::AuthRejected(res.reason.unwrap_or_default()));
     }
     // read peer bitfield
-    let bf_msg = read_control_maybe_encrypted(&mut keys_stream, &mut keys.recv, &mut keys.send, keys.encrypted).await?;
+    let bf_msg = read_control_maybe_encrypted(
+        &mut keys_stream,
+        &mut keys.recv,
+        &mut keys.send,
+        keys.encrypted,
+    )
+    .await?;
     let ControlMessage::Bitfield(bf) = bf_msg else {
         return Err(PeerError::Handshake("expected BITFIELD".into()));
     };
 
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outbound>();
-    let pending: Arc<Mutex<HashMap<(u32, u64), Vec<oneshot::Sender<Result<Bytes>>>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let our_bitfield = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let peer_bitfield = Arc::new(Mutex::new(bf.files.clone()));
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1088,16 +1227,27 @@ pub async fn connect_as_downloader(
         while let Some(out) = out_rx.recv().await {
             let res = match out {
                 Outbound::Control(m) => {
-                    let payload = match proto::encode_control(&m) { Ok(p)=>p, Err(_)=>break };
+                    let payload = match proto::encode_control(&m) {
+                        Ok(p) => p,
+                        Err(_) => break,
+                    };
                     write_encrypted_frame(&mut wr, &mut cipher, m.msg_type(), &payload).await
                 }
-                Outbound::Piece { file_index, piece_index, data } => {
+                Outbound::Piece {
+                    file_index,
+                    piece_index,
+                    data,
+                } => {
                     let payload = proto::encode_piece_payload(file_index, piece_index, &data);
                     write_encrypted_frame(&mut wr, &mut cipher, proto::msg::PIECE, &payload).await
                 }
-                Outbound::Raw(ty, payload) => write_encrypted_frame(&mut wr, &mut cipher, ty, &payload).await,
+                Outbound::Raw(ty, payload) => {
+                    write_encrypted_frame(&mut wr, &mut cipher, ty, &payload).await
+                }
             };
-            if res.is_err() { break; }
+            if res.is_err() {
+                break;
+            }
         }
         let _ = wr.shutdown().await;
     });
@@ -1126,10 +1276,24 @@ pub async fn connect_as_downloader(
     let al = alive.clone();
     tokio::spawn(async move {
         let role = SessionRole::Downloader;
-        let r = reader_loop(&mut rd, &mut recv_cipher, keys.encrypted, &p2, &pb2, &ob2, &etx, &role, &out2).await;
+        let r = reader_loop(
+            &mut rd,
+            &mut recv_cipher,
+            keys.encrypted,
+            &p2,
+            &pb2,
+            &ob2,
+            &etx,
+            &role,
+            &out2,
+        )
+        .await;
         al.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = etx.send(PeerEvent::Closed {
-            reason: r.err().map(|e| e.to_string()).unwrap_or_else(|| "closed".into()),
+            reason: r
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "closed".into()),
         });
         drop(out2);
         let _ = writer.await;

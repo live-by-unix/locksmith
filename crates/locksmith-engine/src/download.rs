@@ -2,7 +2,7 @@
 //! persistence, assembly, and crash recovery.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -11,16 +11,12 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use locksmith_crypto::password::derive_kek;
 use locksmith_crypto::session::{aes_gcm_decrypt, decrypt_piece};
-use locksmith_crypto::{hex_encode, piece_hash, Identity};
+use locksmith_crypto::{hex_encode, piece_hash};
 use locksmith_http::HttpSource;
 use locksmith_manifest::{Manifest, SmithDocument};
 use locksmith_peer::{connect_as_downloader, PeerSession};
-use locksmith_protocol::AccessMode;
 use locksmith_scheduler::{PieceKey, PieceScheduler, SchedulerConfig, SourceId};
-use locksmith_storage::{
-    DownloadRecord, DownloadState, FileRecord, PieceState, Store,
-};
-use tokio::sync::Mutex;
+use locksmith_storage::{DownloadRecord, DownloadState, FileRecord, PieceState, Store};
 use tracing::{debug, info, warn};
 
 use crate::swarm;
@@ -38,9 +34,10 @@ impl ManifestRuntime {
     pub fn new(manifest: Manifest, password: Option<String>) -> Result<Self> {
         let mut content_key = None;
         if manifest.encryption.enabled {
-            if let (Some(wrapped), Some(kdf)) =
-                (&manifest.encryption.wrapped_key_b64, &manifest.encryption.kdf)
-            {
+            if let (Some(wrapped), Some(kdf)) = (
+                &manifest.encryption.wrapped_key_b64,
+                &manifest.encryption.kdf,
+            ) {
                 let pw = password
                     .clone()
                     .context("content-encrypted manifest requires password")?;
@@ -55,7 +52,11 @@ impl ManifestRuntime {
                 }
             }
         }
-        Ok(Self { manifest, password, content_key })
+        Ok(Self {
+            manifest,
+            password,
+            content_key,
+        })
     }
 }
 
@@ -134,7 +135,7 @@ pub struct DownloadHandle {
     verified_bytes: AtomicU64,
     total_bytes: AtomicU64,
     sources: Arc<DashMap<SourceId, Arc<dyn PieceFetcher>>>,
-    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// Serializable status snapshot for CLI/TUI/GUI.
@@ -186,6 +187,11 @@ impl DownloadHandle {
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        if let Ok(mut g) = self.task.lock() {
+            if let Some(t) = g.take() {
+                t.abort();
+            }
+        }
     }
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
@@ -250,7 +256,11 @@ impl DownloadHandle {
             remaining_pieces: remaining,
             endgame: self.scheduler.endgame(),
             sources,
-            peers: self.sources.iter().filter(|s| matches!(s.key(), SourceId::Peer(_))).count(),
+            peers: self
+                .sources
+                .iter()
+                .filter(|s| matches!(s.key(), SourceId::Peer(_)))
+                .count(),
             files,
             created_at: chrono::Utc::now().to_rfc3339(),
             speed_bps: 0.0,
@@ -266,8 +276,7 @@ impl DownloadHandle {
                 if f.size == 0 {
                     0
                 } else {
-                    (f.size + self.runtime.manifest.piece_size - 1)
-                        / self.runtime.manifest.piece_size
+                    f.size.div_ceil(self.runtime.manifest.piece_size)
                 }
             })
             .sum()
@@ -394,10 +403,67 @@ pub async fn start_download(
         reconcile(engine.store(), &rec, &dest);
     }
 
+    let swarm_id = manifest.swarm_id.clone();
+    let manifest_trackers = manifest.sources.trackers.clone();
     let runtime = Arc::new(runtime);
     let handle = spawn_download_task(engine.clone(), rec, runtime, resume).await?;
     engine.inner.downloads.insert(id.clone(), handle);
+    spawn_discovery_tasks(engine.clone(), swarm_id, manifest_trackers);
     Ok(id)
+}
+
+/// Wire swarm-level discovery: periodic tracker announces (peers feed the
+/// store cache) and DHT get_peers/announce_peer loops.
+fn spawn_discovery_tasks(engine: Engine, swarm_id: String, trackers: Vec<String>) {
+    let net = engine.config().network.clone();
+    let listen = engine.listener_addr();
+
+    if net.tracker_enabled {
+        let urls = if trackers.is_empty() {
+            net.trackers.clone()
+        } else {
+            trackers
+        };
+        if !urls.is_empty() {
+            if let Some(tc) = engine.tracker() {
+                let eng = engine.clone();
+                let sid = swarm_id.clone();
+                tokio::spawn(async move {
+                    let mut iv = tokio::time::interval(std::time::Duration::from_secs(60));
+                    iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        iv.tick().await;
+                        let Some(addr) = listen else { break };
+                        let peers = tc
+                            .announce_lifecycle(&urls, &sid, eng.node_id(), addr, 0, u64::MAX)
+                            .await;
+                        for p in peers {
+                            if let Err(e) = eng.store().upsert_peer(&sid, &p.addr, &p.node_id) {
+                                warn!(error=%e, "tracker peer cache failed");
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    if net.dht_enabled {
+        if let Some(dht) = engine.dht() {
+            let sid = swarm_id.clone();
+            tokio::spawn(async move {
+                let mut iv = tokio::time::interval(std::time::Duration::from_secs(120));
+                iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    iv.tick().await;
+                    dht.get_peers(&sid).await;
+                    if let Some(addr) = listen {
+                        dht.announce_peer(&sid, addr).await;
+                    }
+                }
+            });
+        }
+    }
 }
 
 /// Rebuild a download task from its DB record + runtime (restart/resume).
@@ -411,7 +477,7 @@ pub(crate) async fn spawn_download_task_raw(
 
 /// Re-verify pieces marked verified in DB against disk; fix mismatches.
 /// (pub(crate) wrapper used by Engine::restart_download.)
-pub(crate) fn reconcile_for_resume(store: &Store, rec: &DownloadRecord, dest: &PathBuf) {
+pub(crate) fn reconcile_for_resume(store: &Store, rec: &DownloadRecord, dest: &Path) {
     reconcile(store, rec, dest)
 }
 
@@ -458,7 +524,7 @@ pub async fn spawn_download_task(
         verified_bytes: AtomicU64::new(rec.verified_bytes),
         total_bytes: AtomicU64::new(rec.total_bytes),
         sources: Arc::new(DashMap::new()),
-        task: Mutex::new(None),
+        task: std::sync::Mutex::new(None),
     });
 
     // HTTP sources per file
@@ -485,7 +551,7 @@ pub async fn spawn_download_task(
     // completion watcher
     let h = handle.clone();
     let eng = engine.clone();
-    tokio::spawn(async move {
+    let watcher = tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             if h.cancelled.load(Ordering::Relaxed) {
@@ -504,6 +570,7 @@ pub async fn spawn_download_task(
             let _ = eng.store().expire_leases();
         }
     });
+    *handle.task.lock().unwrap() = Some(watcher);
 
     Ok(handle)
 }
@@ -516,7 +583,7 @@ fn piece_is_verified_on_disk(store: &Store, id: &str, fi: u32, pi: u64) -> bool 
 }
 
 /// Re-verify pieces marked verified in DB against disk bytes; fix mismatches.
-fn reconcile(store: &Store, rec: &DownloadRecord, dest: &PathBuf) {
+fn reconcile(store: &Store, rec: &DownloadRecord, dest: &Path) {
     use locksmith_crypto::piece_hash;
     for f in &rec.files {
         let path = dest.join(&f.path);
@@ -529,25 +596,24 @@ fn reconcile(store: &Store, rec: &DownloadRecord, dest: &PathBuf) {
             let end = (start + rec.piece_size).min(f.size);
             let (s, e) = (start as usize, end as usize);
             if s > data.len() || e > data.len() {
-                let _ = store.force_piece_state(&rec.id, f.file_index, pi as u64, PieceState::Missing);
+                let _ =
+                    store.force_piece_state(&rec.id, f.file_index, pi as u64, PieceState::Missing);
                 continue;
             }
             let actual = hex_encode(&piece_hash(&data[s..e]));
             if actual == expected.to_lowercase() {
-                let _ = store.force_piece_state(&rec.id, f.file_index, pi as u64, PieceState::Verified);
+                let _ =
+                    store.force_piece_state(&rec.id, f.file_index, pi as u64, PieceState::Verified);
             } else {
-                let _ = store.force_piece_state(&rec.id, f.file_index, pi as u64, PieceState::Missing);
+                let _ =
+                    store.force_piece_state(&rec.id, f.file_index, pi as u64, PieceState::Missing);
             }
         }
     }
     let _ = store.expire_leases();
 }
 
-async fn register_http_sources(
-    engine: &Engine,
-    handle: &Arc<DownloadHandle>,
-    manifest: &Manifest,
-) {
+async fn register_http_sources(engine: &Engine, handle: &Arc<DownloadHandle>, manifest: &Manifest) {
     let file_count = manifest.files.len();
     for (fi, f) in manifest.files.iter().enumerate() {
         let urls = map_http_urls(&manifest.sources.http, fi, file_count, &f.path);
@@ -575,13 +641,15 @@ async fn register_http_sources(
         // availability: only this file, all pieces
         let mut bitfields = vec![Vec::new(); file_count];
         let n = f.piece_hashes.len();
-        bitfields[fi] = vec![0xFFu8; (n + 7) / 8];
+        bitfields[fi] = vec![0xFFu8; n.div_ceil(8)];
         // mask trailing bits beyond n
         if n % 8 != 0 {
             let last = bitfields[fi].len() - 1;
             bitfields[fi][last] = (1u8 << (n % 8)) - 1;
         }
-        handle.scheduler.set_source_availability(sid.clone(), &bitfields);
+        handle
+            .scheduler
+            .set_source_availability(sid.clone(), &bitfields);
         handle.sources.insert(sid, source);
         info!(download=%handle.id,file=%f.path,mirrors=urls.len(),"http source registered");
     }
@@ -591,7 +659,12 @@ async fn register_http_sources(
 /// - "{path}" placeholder is replaced with the file's relative path.
 /// - With a single-file manifest the URL is used as-is.
 /// - Otherwise the file path is appended to the base URL.
-fn map_http_urls(sources: &[String], file_index: usize, file_count: usize, rel_path: &str) -> Vec<String> {
+fn map_http_urls(
+    sources: &[String],
+    _file_index: usize,
+    file_count: usize,
+    rel_path: &str,
+) -> Vec<String> {
     sources
         .iter()
         .map(|u| {
@@ -607,11 +680,20 @@ fn map_http_urls(sources: &[String], file_index: usize, file_count: usize, rel_p
 }
 
 /// Connect to peers for this download's swarm; loop over candidates.
-async fn peer_connector_loop(engine: Engine, handle: Arc<DownloadHandle>, runtime: Arc<ManifestRuntime>) {
+async fn peer_connector_loop(
+    engine: Engine,
+    handle: Arc<DownloadHandle>,
+    runtime: Arc<ManifestRuntime>,
+) {
     let manifest = &runtime.manifest;
     // candidate addrs: manifest.sources.peers + store cache
     let mut candidates: Vec<String> = manifest.sources.peers.clone();
-    candidates.extend(engine.known_peers(&manifest.swarm_id).into_iter().map(|(a, _)| a));
+    candidates.extend(
+        engine
+            .known_peers(&manifest.swarm_id)
+            .into_iter()
+            .map(|(a, _)| a),
+    );
     candidates.sort();
     candidates.dedup();
 
@@ -623,7 +705,9 @@ async fn peer_connector_loop(engine: Engine, handle: Arc<DownloadHandle>, runtim
         if connected.contains(&addr) {
             continue;
         }
-        let Ok(sock) = addr.parse::<SocketAddr>() else { continue };
+        let Ok(sock) = addr.parse::<SocketAddr>() else {
+            continue;
+        };
         match connect_peer(&engine, &handle, &runtime, sock).await {
             Ok(node_id) => {
                 connected.insert(addr);
@@ -646,7 +730,9 @@ async fn peer_connector_loop(engine: Engine, handle: Arc<DownloadHandle>, runtim
             if connected.contains(&addr) {
                 continue;
             }
-            let Ok(sock) = addr.parse::<SocketAddr>() else { continue };
+            let Ok(sock) = addr.parse::<SocketAddr>() else {
+                continue;
+            };
             if let Ok(nid) = connect_peer(&engine, &handle, &runtime, sock).await {
                 connected.insert(addr);
                 info!(download=%handle.id,peer=%nid,"peer connected");
@@ -688,7 +774,9 @@ async fn connect_peer(
         swarm_id: runtime.manifest.swarm_id.clone(),
         piece_size: runtime.manifest.piece_size,
     });
-    handle.sources.insert(SourceId::Peer(node_id.clone()), fetcher);
+    handle
+        .sources
+        .insert(SourceId::Peer(node_id.clone()), fetcher);
 
     // event pump
     let sched = handle.scheduler.clone();
@@ -700,7 +788,10 @@ async fn connect_peer(
         while let Some(ev) = events.recv().await {
             use locksmith_peer::PeerEvent::*;
             match ev {
-                Have { file_index, piece_index } => {
+                Have {
+                    file_index,
+                    piece_index,
+                } => {
                     sched.add_have(&SourceId::Peer(nid.clone()), file_index, piece_index);
                 }
                 Pex { peers, .. } => {
@@ -755,9 +846,8 @@ async fn worker_loop(engine: Engine, handle: Arc<DownloadHandle>) {
                 let latency = t0.elapsed().as_secs_f64() * 1000.0;
                 match verify_and_store(&handle, key, &plain).await {
                     Ok(stored) => {
-                        handle
-                            .scheduler
-                            .complete(key, &source, stored, latency);
+                        engine.rate_limiter().throttle_download(stored).await;
+                        handle.scheduler.complete(key, &source, stored, latency);
                         let _ = engine.store().set_piece_state(
                             &handle.id,
                             key.file_index,
@@ -886,14 +976,14 @@ impl Engine {
     ) -> Result<String> {
         let doc = SmithDocument::from_file(smith_path)?;
         // verify outer signature when configured
-        if self.config().security.verify_signatures {
-            if !doc.verify_signature()? {
-                anyhow::bail!("manifest signature verification failed");
-            }
+        if self.config().security.verify_signatures && !doc.verify_signature()? {
+            anyhow::bail!("manifest signature verification failed");
         }
         let (manifest, used_password) = match doc.kind.as_str() {
             "protected" => {
-                let pw = password.clone().context("manifest is password-protected; supply --password")?;
+                let pw = password
+                    .clone()
+                    .context("manifest is password-protected; supply --password")?;
                 let unlocked = doc.unlock(&pw)?;
                 let m = unlocked.into_manifest()?;
                 (m, Some(pw))
@@ -923,7 +1013,7 @@ impl Engine {
         if !resp.status().is_success() {
             anyhow::bail!("HTTP {}", resp.status());
         }
-        let total = resp.content_length().unwrap_or(0);
+        let _total = resp.content_length().unwrap_or(0);
         let name = url
             .rsplit('/')
             .next()
@@ -1016,16 +1106,13 @@ impl Engine {
         if let Some(h) = self.inner.downloads.get(&id) {
             h.cancel();
         }
-        self.store().set_download_state(&id, DownloadState::Completed)?;
+        self.store()
+            .set_download_state(&id, DownloadState::Completed)?;
         Ok(id)
     }
 
     /// Connect to a peer for a given download's swarm (used by discovery).
-    pub async fn connect_peer_for_download(
-        &self,
-        download_id: &str,
-        addr: &str,
-    ) -> Result<()> {
+    pub async fn connect_peer_for_download(&self, download_id: &str, addr: &str) -> Result<()> {
         let handle = self
             .inner
             .downloads
@@ -1033,7 +1120,10 @@ impl Engine {
             .map(|e| e.value().clone())
             .context("no such download")?;
         // rebuild runtime from stored manifest
-        let mpath = self.data_dir().join("manifests").join(format!("{download_id}.json"));
+        let mpath = self
+            .data_dir()
+            .join("manifests")
+            .join(format!("{download_id}.json"));
         let bytes = std::fs::read(&mpath)?;
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
         // password unknown on this path; protected manifests need the
@@ -1056,10 +1146,7 @@ impl Engine {
         password: Option<String>,
         addr: &str,
     ) -> Result<Arc<PeerSession>> {
-        let runtime = Arc::new(ManifestRuntime::new(
-            swarm_manifest.clone(),
-            password,
-        )?);
+        let runtime = Arc::new(ManifestRuntime::new(swarm_manifest.clone(), password)?);
         let auth = swarm::build_auth(swarm_manifest, runtime.password.as_deref(), self.identity());
         let sock: SocketAddr = addr.parse()?;
         let (session, mut events) = connect_as_downloader(

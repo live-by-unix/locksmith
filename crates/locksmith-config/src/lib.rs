@@ -142,19 +142,13 @@ impl Default for NetworkLimits {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BandwidthConfig {
     /// Bytes/sec; 0 = unlimited.
     #[serde(default)]
     pub download_limit: u64,
     #[serde(default)]
     pub upload_limit: u64,
-}
-
-impl Default for BandwidthConfig {
-    fn default() -> Self {
-        Self { download_limit: 0, upload_limit: 0 }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,7 +260,7 @@ impl Default for SchedulerConfigFile {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
     #[serde(default)]
     pub general: GeneralConfig,
@@ -282,20 +276,6 @@ pub struct Config {
     pub core: CoreConfig,
     #[serde(default)]
     pub scheduler: SchedulerConfigFile,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            general: GeneralConfig::default(),
-            network: NetworkConfig::default(),
-            bandwidth: BandwidthConfig::default(),
-            security: SecurityConfig::default(),
-            storage: StorageConfig::default(),
-            core: CoreConfig::default(),
-            scheduler: SchedulerConfigFile::default(),
-        }
-    }
 }
 
 impl Config {
@@ -351,7 +331,9 @@ impl Config {
             return Err(ConfigError::Invalid("piece_size below 64 KiB".into()));
         }
         if self.network.limits.max_requests_per_peer == 0 {
-            return Err(ConfigError::Invalid("max_requests_per_peer must be > 0".into()));
+            return Err(ConfigError::Invalid(
+                "max_requests_per_peer must be > 0".into(),
+            ));
         }
         Ok(())
     }

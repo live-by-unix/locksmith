@@ -22,4 +22,5 @@ socket2 = "0.5"
 rand.workspace = true
 chrono.workspace = true
 locksmith-protocol = { path = "../locksmith-protocol" }
+locksmith-crypto = { path = "../locksmith-crypto" }
 parking_lot.workspace = true

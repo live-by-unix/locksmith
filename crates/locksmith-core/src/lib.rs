@@ -69,14 +69,20 @@ impl CoreServer {
             use sha2::Digest;
             let mut h = sha2::Sha256::new();
             h.update(uuid::Uuid::new_v4().to_string().as_bytes());
-            h.update(std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-                .to_le_bytes());
+            h.update(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+                    .to_le_bytes(),
+            );
             hex::encode(h.finalize())[..32].to_string()
         }));
-        let state = CoreState { engine, token: token.clone(), started: Instant::now() };
+        let state = CoreState {
+            engine,
+            token: token.clone(),
+            started: Instant::now(),
+        };
 
         let app = build_router(state.clone());
         let listener = TcpListener::bind(cfg.api_addr)
@@ -94,7 +100,12 @@ impl CoreServer {
                 .ok();
         });
         tracing::info!(%api_addr, "locksmith-core admin api listening");
-        Ok(CoreServer { state, shutdown_tx, task, api_addr })
+        Ok(CoreServer {
+            state,
+            shutdown_tx,
+            task,
+            api_addr,
+        })
     }
 
     /// Convenience: print the admin token (generated or configured).
@@ -113,7 +124,10 @@ fn build_router(state: CoreState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/status", get(status))
-        .route("/api/v1/downloads", get(list_downloads).post(start_download))
+        .route(
+            "/api/v1/downloads",
+            get(list_downloads).post(start_download),
+        )
         .route(
             "/api/v1/downloads/{id}",
             get(get_download)
@@ -131,7 +145,9 @@ fn build_router(state: CoreState) -> Router {
 fn err(e: anyhow::Error) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ApiError { error: format!("{e:#}") }),
+        Json(ApiError {
+            error: format!("{e:#}"),
+        }),
     )
         .into_response()
 }
@@ -139,7 +155,9 @@ fn err(e: anyhow::Error) -> Response {
 fn not_found(what: &str) -> Response {
     (
         StatusCode::NOT_FOUND,
-        Json(ApiError { error: format!("{what} not found") }),
+        Json(ApiError {
+            error: format!("{what} not found"),
+        }),
     )
         .into_response()
 }
@@ -177,7 +195,13 @@ fn download_view(d: &locksmith_engine::DownloadStatus) -> DownloadView {
 }
 
 async fn list_downloads(State(s): State<CoreState>) -> Json<Vec<DownloadView>> {
-    Json(s.engine.list_downloads().iter().map(download_view).collect())
+    Json(
+        s.engine
+            .list_downloads()
+            .iter()
+            .map(download_view)
+            .collect(),
+    )
 }
 
 async fn start_download(
@@ -215,9 +239,7 @@ async fn start_download(
             Ok(m) => m,
             Err(e) => return err(e.into()).into_response(),
         };
-        engine
-            .download_smith_manifest(m, dest, pw)
-            .await
+        engine.download_smith_manifest(m, dest, pw).await
     };
     match result {
         Ok(id) => (StatusCode::ACCEPTED, Json(serde_json::json!({"id": id}))).into_response(),
@@ -225,10 +247,7 @@ async fn start_download(
     }
 }
 
-async fn get_download(
-    State(s): State<CoreState>,
-    AxPath(id): AxPath<String>,
-) -> Response {
+async fn get_download(State(s): State<CoreState>, AxPath(id): AxPath<String>) -> Response {
     match s.engine.get_download(&id) {
         Some(d) => Json(serde_json::to_value(download_view(&d)).unwrap()).into_response(),
         None => not_found("download"),
@@ -257,10 +276,7 @@ async fn control_download(
     }
 }
 
-async fn remove_download(
-    State(s): State<CoreState>,
-    AxPath(id): AxPath<String>,
-) -> Response {
+async fn remove_download(State(s): State<CoreState>, AxPath(id): AxPath<String>) -> Response {
     match s.engine.remove(&id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => err(e).into_response(),
@@ -307,10 +323,7 @@ pub struct SeedRequest {
     pub password: Option<String>,
 }
 
-async fn seed_swarm(
-    State(s): State<CoreState>,
-    Json(req): Json<SeedRequest>,
-) -> Response {
+async fn seed_swarm(State(s): State<CoreState>, Json(req): Json<SeedRequest>) -> Response {
     let mpath = PathBuf::from(&req.manifest);
     let doc = match locksmith_manifest::SmithDocument::from_file(&mpath) {
         Ok(d) => d,
@@ -336,7 +349,11 @@ async fn seed_swarm(
         .or_else(|| mpath.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
     match s.engine.seed_swarm(m, base, req.password).await {
-        Ok(id) => (StatusCode::CREATED, Json(serde_json::json!({"swarm_id": id}))).into_response(),
+        Ok(id) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({"swarm_id": id})),
+        )
+            .into_response(),
         Err(e) => err(e).into_response(),
     }
 }
@@ -354,10 +371,7 @@ pub struct ConnectRequest {
     pub addr: String,
 }
 
-async fn connect_peer(
-    State(s): State<CoreState>,
-    Json(req): Json<ConnectRequest>,
-) -> Response {
+async fn connect_peer(State(s): State<CoreState>, Json(req): Json<ConnectRequest>) -> Response {
     match s
         .engine
         .connect_peer_for_download(&req.download_id, &req.addr)

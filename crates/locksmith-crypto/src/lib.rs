@@ -11,12 +11,12 @@ pub mod merkle;
 pub mod password;
 pub mod session;
 
+pub use identity::{
+    load_or_create, node_id_from_bytes, node_id_from_public_key, verify_signature, Identity,
+    X25519Identity,
+};
 pub use merkle::{merkle_root, MerkleProof, MerkleTree};
 pub use password::{decrypt_blob, encrypt_blob, KdfParams, PasswordEnvelope};
-pub use identity::{
-    load_or_create, node_id_from_bytes, node_id_from_public_key, verify_signature,
-    Identity, X25519Identity,
-};
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;

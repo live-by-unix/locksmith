@@ -33,6 +33,24 @@ pub struct Beacon {
     pub swarms: Vec<String>,
     /// Unix timestamp seconds.
     pub ts: i64,
+    /// Ed25519 public key (hex) of the announcing node.
+    #[serde(default)]
+    pub pubkey: String,
+    /// Ed25519 signature (hex) over `signing_payload`.
+    #[serde(default)]
+    pub sig: String,
+}
+
+/// Canonical bytes covered by the beacon signature.
+pub fn beacon_payload(b: &Beacon) -> Vec<u8> {
+    format!(
+        "LSM1|{}|{}|{}|{}",
+        b.node_id,
+        b.listen,
+        b.swarms.join(","),
+        b.ts
+    )
+    .into_bytes()
 }
 
 pub const BEACON_MAGIC: u32 = 0x4c53_4d31; // "LSM1"
@@ -40,7 +58,11 @@ pub const BEACON_MAGIC: u32 = 0x4c53_4d31; // "LSM1"
 #[derive(Debug, Clone)]
 pub enum DiscoveryEvent {
     /// A peer announced itself on the LAN.
-    Peer { node_id: String, addr: SocketAddr, swarms: Vec<String> },
+    Peer {
+        node_id: String,
+        addr: SocketAddr,
+        swarms: Vec<String>,
+    },
     /// Our own beacon failed to send.
     SendFailed(String),
 }
@@ -52,12 +74,14 @@ pub async fn start(
     node_id: String,
     listen_addr: SocketAddr,
     swarms: Vec<String>,
+    identity: std::sync::Arc<locksmith_crypto::Identity>,
 ) -> Result<(LanDiscovery, mpsc::UnboundedReceiver<DiscoveryEvent>)> {
     let (tx, rx) = mpsc::unbounded_channel();
     let disc = LanDiscovery {
         node_id,
         listen_addr,
         swarms: std::sync::Arc::new(parking_lot::RwLock::new(swarms)),
+        identity,
         tx,
     };
     disc.spawn().await?;
@@ -68,6 +92,7 @@ pub struct LanDiscovery {
     node_id: String,
     listen_addr: SocketAddr,
     swarms: Arc<RwLock<Vec<String>>>,
+    identity: std::sync::Arc<locksmith_crypto::Identity>,
     tx: mpsc::UnboundedSender<DiscoveryEvent>,
 }
 
@@ -94,6 +119,7 @@ impl LanDiscovery {
         let node_id = self.node_id.clone();
         let listen = self.listen_addr;
         let tx = self.tx.clone();
+        let identity = self.identity.clone();
 
         // Receiver loop.
         {
@@ -107,6 +133,20 @@ impl LanDiscovery {
                         Ok((n, _src)) => {
                             if let Ok(b) = serde_json::from_slice::<Beacon>(&buf[..n]) {
                                 if b.magic != BEACON_MAGIC || b.node_id == my_id {
+                                    continue;
+                                }
+                                // Require a valid Ed25519 signature over the
+                                // beacon payload; unsigned/forged beacons are
+                                // dropped.
+                                let ok = !b.sig.is_empty()
+                                    && !b.pubkey.is_empty()
+                                    && locksmith_crypto::identity::verify_signature(
+                                        &b.pubkey,
+                                        &beacon_payload(&b),
+                                        &b.sig,
+                                    )
+                                    .unwrap_or(false);
+                                if !ok {
                                     continue;
                                 }
                                 if let Ok(addr) = b.listen.parse::<SocketAddr>() {
@@ -131,13 +171,17 @@ impl LanDiscovery {
         tokio::spawn(async move {
             let dest: SocketAddr = MULTICAST_ADDR.parse().unwrap();
             loop {
-                let beacon = Beacon {
+                let mut beacon = Beacon {
                     magic: BEACON_MAGIC,
                     node_id: node_id.clone(),
                     listen: listen.to_string(),
                     swarms: swarms_tx.read().clone(),
                     ts: chrono::Utc::now().timestamp(),
+                    pubkey: String::new(),
+                    sig: String::new(),
                 };
+                beacon.pubkey = identity.public_key_hex();
+                beacon.sig = identity.sign_hex(&beacon_payload(&beacon));
                 if let Ok(data) = serde_json::to_vec(&beacon) {
                     if let Err(e) = sock.send_to(&data, dest).await {
                         debug!(error=%e, "lan beacon send failed");

@@ -6,14 +6,13 @@
 //! derived from the user password via Argon2id; the password never leaves
 //! the local machine and is never logged.
 
-use argon2::{Algorithm, Argon2, Params, Version};
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Key, Nonce,
 };
+use argon2::{Algorithm, Argon2, Params, Version};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
 
 use crate::{random_bytes, CryptoError, Result};
 
@@ -96,7 +95,13 @@ pub fn encrypt_blob(password: &str, plaintext: &[u8]) -> Result<PasswordEnvelope
     let nonce = Nonce::from_slice(&nonce_bytes);
     let aad = b"locksmith/manifest-envelope/v1";
     let ct = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad })
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|e| CryptoError::Encryption(e.to_string()))?;
     let mut blob = Vec::with_capacity(NONCE_LEN + ct.len());
     blob.extend_from_slice(&nonce_bytes);

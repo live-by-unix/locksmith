@@ -21,7 +21,6 @@ pub struct PexCandidate {
 
 struct Entry {
     candidate: PexCandidate,
-    first_seen: Instant,
     last_seen: Instant,
     /// How many times we've been offered this peer.
     offers: u32,
@@ -82,7 +81,6 @@ impl PexManager {
                                     addr: addr.clone(),
                                     swarm_id: swarm_id.to_string(),
                                 },
-                                first_seen: Instant::now(),
                                 last_seen: Instant::now(),
                                 offers: 1,
                             },
@@ -104,7 +102,12 @@ impl PexManager {
     /// Candidates for a swarm, excluding `exclude` node ids (e.g. already
     /// connected). Sorted by fewest offers first (prefer fresher peers),
     /// capped at `max_per_swarm`.
-    pub fn candidates(&self, swarm_id: &str, exclude: &HashSet<String>, limit: usize) -> Vec<PexCandidate> {
+    pub fn candidates(
+        &self,
+        swarm_id: &str,
+        exclude: &HashSet<String>,
+        limit: usize,
+    ) -> Vec<PexCandidate> {
         let inner = self.inner.read();
         let Some(swarm) = inner.get(swarm_id) else {
             return Vec::new();

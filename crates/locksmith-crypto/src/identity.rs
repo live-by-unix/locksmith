@@ -4,7 +4,6 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::Zeroize;
 
 use crate::{CryptoError, Result};
 
@@ -16,12 +15,16 @@ pub struct Identity {
 
 impl Identity {
     pub fn generate() -> Self {
-        Self { signing_key: SigningKey::generate(&mut OsRng) }
+        Self {
+            signing_key: SigningKey::generate(&mut OsRng),
+        }
     }
 
     /// Load from a 32-byte seed.
     pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
-        Ok(Self { signing_key: SigningKey::from_bytes(seed) })
+        Ok(Self {
+            signing_key: SigningKey::from_bytes(seed),
+        })
     }
 
     pub fn seed_bytes(&self) -> [u8; 32] {
@@ -57,8 +60,8 @@ pub fn verify_signature(public_key_hex: &str, message: &[u8], signature_hex: &st
     let pk_arr: [u8; 32] = pk_bytes
         .try_into()
         .map_err(|_| CryptoError::InvalidInput("pubkey must be 32 bytes".into()))?;
-    let vk = VerifyingKey::from_bytes(&pk_arr)
-        .map_err(|e| CryptoError::Signature(e.to_string()))?;
+    let vk =
+        VerifyingKey::from_bytes(&pk_arr).map_err(|e| CryptoError::Signature(e.to_string()))?;
     let sig_bytes = hex::decode(signature_hex.trim())
         .map_err(|e| CryptoError::InvalidInput(format!("bad signature hex: {e}")))?;
     let sig_arr: [u8; 64] = sig_bytes

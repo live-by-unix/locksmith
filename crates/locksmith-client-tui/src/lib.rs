@@ -33,11 +33,18 @@ pub async fn run(engine: Engine, _cfg: EngineConfig) -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App { downloads: vec![], selected: 0, peers: vec![], message: String::new() };
+    let mut app = App {
+        downloads: vec![],
+        selected: 0,
+        peers: vec![],
+        message: String::new(),
+    };
     let result = event_loop(&mut terminal, &engine, &mut app).await;
 
     disable_raw_mode()?;
-    terminal.backend_mut().execute(crossterm::terminal::LeaveAlternateScreen)?;
+    terminal
+        .backend_mut()
+        .execute(crossterm::terminal::LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     result
 }
@@ -55,15 +62,12 @@ async fn event_loop(
             if let Event::Key(key) = event::read()? {
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('j') | KeyCode::Down => {
-                        if !app.downloads.is_empty() {
-                            app.selected = (app.selected + 1) % app.downloads.len();
-                        }
+                    KeyCode::Char('j') | KeyCode::Down if !app.downloads.is_empty() => {
+                        app.selected = (app.selected + 1) % app.downloads.len();
                     }
-                    KeyCode::Char('k') | KeyCode::Up => {
-                        if !app.downloads.is_empty() {
-                            app.selected = (app.selected + app.downloads.len() - 1) % app.downloads.len();
-                        }
+                    KeyCode::Char('k') | KeyCode::Up if !app.downloads.is_empty() => {
+                        app.selected =
+                            (app.selected + app.downloads.len() - 1) % app.downloads.len();
                     }
                     KeyCode::Char('p') => toggle_pause(engine, app).await,
                     KeyCode::Char('c') => {
@@ -88,7 +92,11 @@ async fn refresh(engine: &Engine, app: &mut App) {
     } else if app.selected >= app.downloads.len() {
         app.selected = app.downloads.len() - 1;
     }
-    app.peers = engine.connected_peers().iter().map(|p| format!("{} {}", p.node_id, p.addr)).collect();
+    app.peers = engine
+        .connected_peers()
+        .iter()
+        .map(|p| format!("{} {}", p.node_id, p.addr))
+        .collect();
 }
 
 async fn toggle_pause(engine: &Engine, app: &mut App) {
@@ -114,32 +122,41 @@ fn draw(f: &mut ratatui::Frame, app: &App) {
         .iter()
         .enumerate()
         .map(|(i, d)| {
-            let pct = if d.total_bytes > 0 {
-                (d.verified_bytes * 100 / d.total_bytes) as u16
-            } else {
-                0
-            };
+            let pct = (d.verified_bytes.saturating_mul(100) / d.total_bytes.max(1)) as u16;
             let style = if i == app.selected {
                 Style::default().add_modifier(Modifier::REVERSED)
             } else {
                 Style::default()
             };
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{:<8} ", d.state), Style::default().fg(state_color(&d.state))),
+                Span::styled(
+                    format!("{:<8} ", d.state),
+                    Style::default().fg(state_color(&d.state)),
+                ),
                 Span::styled(format!("{:<28} ", d.name), style),
-                Span::raw(format!("{pct:>3}%  {}/{} pieces", d.completed_pieces, d.total_pieces)),
+                Span::raw(format!(
+                    "{pct:>3}%  {}/{} pieces",
+                    d.completed_pieces, d.total_pieces
+                )),
             ]))
         })
         .collect();
 
-    let list = List::new(items)
-        .block(Block::default().borders(Borders::ALL).title("Downloads (j/k select, p pause/resume, c cancel, q quit)"));
+    let list = List::new(items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title("Downloads (j/k select, p pause/resume, c cancel, q quit)"),
+    );
     f.render_widget(list, chunks[0]);
 
     let detail = app.downloads.get(app.selected);
     let mut lines: Vec<Line> = Vec::new();
     if let Some(d) = detail {
-        let pct = if d.total_bytes > 0 { d.verified_bytes as f64 / d.total_bytes as f64 } else { 0.0 };
+        let pct = if d.total_bytes > 0 {
+            d.verified_bytes as f64 / d.total_bytes as f64
+        } else {
+            0.0
+        };
         lines.push(Line::from(format!("id: {}  swarm: {}", d.id, d.swarm_id)));
         lines.push(Line::from(format!("dest: {}", d.dest_dir)));
         lines.push(Line::from(""));
@@ -153,9 +170,16 @@ fn draw(f: &mut ratatui::Frame, app: &App) {
             .gauge_style(Style::default().fg(Color::Cyan))
             .percent((pct * 100.0) as u16)
             .label(format!("{} / {} bytes", d.verified_bytes, d.total_bytes));
-        f.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("Detail")), chunks[1]);
+        f.render_widget(
+            Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("Detail")),
+            chunks[1],
+        );
         // render gauge in a sub-area — simple approach: draw it below detail
-        let gauge_area = ratatui::layout::Rect { y: chunks[1].y + 6, height: 1, ..chunks[1] };
+        let gauge_area = ratatui::layout::Rect {
+            y: chunks[1].y + 6,
+            height: 1,
+            ..chunks[1]
+        };
         if gauge_area.height > 0 {
             f.render_widget(gauge, gauge_area);
         }
@@ -165,11 +189,21 @@ fn draw(f: &mut ratatui::Frame, app: &App) {
         for p in app.peers.iter().take(10) {
             lines.push(Line::from(format!("  {p}")));
         }
-        f.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("Peers")), chunks[1]);
+        f.render_widget(
+            Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("Peers")),
+            chunks[1],
+        );
     }
     if !app.message.is_empty() {
-        let msg_area = ratatui::layout::Rect { y: f.area().y + f.area().height - 1, height: 1, ..f.area() };
-        f.render_widget(Paragraph::new(app.message.clone()).style(Style::default().fg(Color::Yellow)), msg_area);
+        let msg_area = ratatui::layout::Rect {
+            y: f.area().y + f.area().height - 1,
+            height: 1,
+            ..f.area()
+        };
+        f.render_widget(
+            Paragraph::new(app.message.clone()).style(Style::default().fg(Color::Yellow)),
+            msg_area,
+        );
     }
 }
 

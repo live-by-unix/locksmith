@@ -56,8 +56,6 @@ pub struct HttpMirror {
     piece_hashes: Arc<Vec<[u8; 32]>>,
     piece_size: u64,
     total_size: u64,
-    /// Max concurrent range requests to this mirror.
-    max_concurrency: usize,
     sem: Arc<Semaphore>,
     health: parking_lot::Mutex<MirrorHealth>,
     bytes_served: AtomicU64,
@@ -92,7 +90,7 @@ impl HttpMirror {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        let expected = ((total_size + piece_size - 1) / piece_size) as usize;
+        let expected = total_size.div_ceil(piece_size) as usize;
         if piece_hashes.len() != expected.max(1) && total_size > 0 {
             // tolerate empty-file edge: zero pieces allowed
             if !(total_size == 0 && piece_hashes.is_empty()) {
@@ -109,7 +107,6 @@ impl HttpMirror {
             piece_hashes: Arc::new(piece_hashes),
             piece_size,
             total_size,
-            max_concurrency,
             sem: Arc::new(Semaphore::new(max_concurrency)),
             health: parking_lot::Mutex::new(MirrorHealth {
                 url: String::new(),
@@ -134,7 +131,14 @@ impl HttpMirror {
     ) -> Vec<Self> {
         urls.iter()
             .filter_map(|u| {
-                Self::new(u.clone(), piece_hashes_hex, piece_size, total_size, concurrency_per_mirror).ok()
+                Self::new(
+                    u.clone(),
+                    piece_hashes_hex,
+                    piece_size,
+                    total_size,
+                    concurrency_per_mirror,
+                )
+                .ok()
             })
             .collect()
     }
@@ -185,7 +189,9 @@ impl HttpMirror {
     /// Byte range for piece `index` within the file.
     pub fn piece_range(&self, index: u64) -> (u64, u64) {
         let start = index * self.piece_size;
-        let end = (start + self.piece_size).min(self.total_size).saturating_sub(1);
+        let end = (start + self.piece_size)
+            .min(self.total_size)
+            .saturating_sub(1);
         (start, end)
     }
 
@@ -208,7 +214,9 @@ impl HttpMirror {
             .map_err(|_| HttpError::Unhealthy(self.url.clone()))?;
 
         let t0 = Instant::now();
-        let result = self.fetch_range_verified(start, end, expected, expected_len, index).await;
+        let result = self
+            .fetch_range_verified(start, end, expected, expected_len, index)
+            .await;
         match &result {
             Ok(b) => self.record_success(b.len() as u64, t0.elapsed()),
             Err(e) => self.record_failure(&e.to_string()),
@@ -230,12 +238,7 @@ impl HttpMirror {
         // Never let the server transcode: ranges must be on identity bytes.
         headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
 
-        let resp = self
-            .client
-            .get(&self.url)
-            .headers(headers)
-            .send()
-            .await?;
+        let resp = self.client.get(&self.url).headers(headers).send().await?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::PARTIAL_CONTENT {
@@ -252,9 +255,7 @@ impl HttpMirror {
                 url: self.url.clone(),
             });
         } else {
-            return Err(HttpError::Reqwest(
-                resp.error_for_status().unwrap_err(),
-            ));
+            return Err(HttpError::Reqwest(resp.error_for_status().unwrap_err()));
         }
 
         // Validate Content-Range offset if present.
@@ -331,7 +332,11 @@ pub struct HttpSource {
 
 impl HttpSource {
     pub fn new(name: impl Into<String>, mirrors: Vec<HttpMirror>) -> Self {
-        Self { name: name.into(), mirrors, rr: AtomicU64::new(0) }
+        Self {
+            name: name.into(),
+            mirrors,
+            rr: AtomicU64::new(0),
+        }
     }
 
     pub fn mirror_count(&self) -> usize {
@@ -344,7 +349,11 @@ impl HttpSource {
 
     /// All pieces this source can serve (HTTP mirrors serve everything).
     pub fn availability(&self) -> Vec<bool> {
-        let n = self.mirrors.first().map(|m| m.piece_count() as usize).unwrap_or(0);
+        let n = self
+            .mirrors
+            .first()
+            .map(|m| m.piece_count() as usize)
+            .unwrap_or(0);
         vec![true; n]
     }
 

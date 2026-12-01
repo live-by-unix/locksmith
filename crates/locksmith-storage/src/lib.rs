@@ -131,13 +131,17 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     pub fn open_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     // ---- downloads ----
@@ -174,7 +178,7 @@ impl Store {
                     "INSERT OR IGNORE INTO pieces
                      (download_id, file_index, piece_index, state, updated_at)
                      VALUES (?1,?2,?3,'missing',?4)",
-                    params![rec.id, f.file_index as i64, p as i64, rec.created_at],
+                    params![rec.id, f.file_index as i64, { p }, rec.created_at],
                 )?;
             }
         }
@@ -184,7 +188,22 @@ impl Store {
 
     pub fn get_download(&self, id: &str) -> Result<Option<DownloadRecord>> {
         let conn = self.conn.lock().unwrap();
-        let row: Option<(String, String, String, String, String, i64, String, String, String, i64, i64, String, i64)> = conn
+        #[allow(clippy::type_complexity)]
+        let row: Option<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            String,
+            i64,
+        )> = conn
             .query_row(
                 "SELECT id, swarm_id, manifest_hash, name, dest_dir, piece_size,
                         state, created_at, updated_at, total_bytes, verified_bytes,
@@ -193,8 +212,18 @@ impl Store {
                 params![id],
                 |r| {
                     Ok((
-                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
-                        r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get(11)?,
                         r.get(12)?,
                     ))
                 },
@@ -306,9 +335,7 @@ impl Store {
         lease_secs: Option<i64>,
     ) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        let lease_exp = lease_secs.map(|s| {
-            chrono::Utc::now().timestamp() + s
-        });
+        let lease_exp = lease_secs.map(|s| chrono::Utc::now().timestamp() + s);
         let n = conn.execute(
             "UPDATE pieces SET state=?4, source=?5, lease_expires_at=?6,
                     updated_at=datetime('now')
@@ -349,11 +376,7 @@ impl Store {
     }
 
     /// List pieces in a given state for a download.
-    pub fn pieces_by_state(
-        &self,
-        download_id: &str,
-        state: PieceState,
-    ) -> Result<Vec<(u32, u64)>> {
+    pub fn pieces_by_state(&self, download_id: &str, state: PieceState) -> Result<Vec<(u32, u64)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT file_index, piece_index FROM pieces
@@ -370,11 +393,13 @@ impl Store {
     }
 
     /// Count pieces per state for progress reporting.
-    pub fn piece_state_counts(&self, download_id: &str) -> Result<std::collections::HashMap<String, i64>> {
+    pub fn piece_state_counts(
+        &self,
+        download_id: &str,
+    ) -> Result<std::collections::HashMap<String, i64>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT state, COUNT(*) FROM pieces WHERE download_id=?1 GROUP BY state",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT state, COUNT(*) FROM pieces WHERE download_id=?1 GROUP BY state")?;
         let rows = stmt.query_map(params![download_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?;
@@ -445,7 +470,9 @@ impl Store {
     pub fn kv_get(&self, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
         let v: Option<String> = conn
-            .query_row("SELECT value FROM kv WHERE key=?1", params![key], |r| r.get(0))
+            .query_row("SELECT value FROM kv WHERE key=?1", params![key], |r| {
+                r.get(0)
+            })
             .optional()?;
         Ok(v)
     }

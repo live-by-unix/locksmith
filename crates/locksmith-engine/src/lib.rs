@@ -6,27 +6,29 @@
 //! - download tasks (scheduler + sources + verification + assembly),
 //! - peer discovery hooks (DHT/trackers/PEX/LAN feed peer addresses in).
 
-pub mod swarm;
 mod download;
+mod rate;
+pub mod swarm;
 
 pub use download::{DownloadHandle, DownloadStatus};
+pub use rate::RateLimiter;
 pub use swarm::FileSwarmService;
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use dashmap::DashMap;
+use download::reconcile_for_resume;
 use locksmith_config::EngineConfig;
 use locksmith_crypto::identity::load_or_create;
 use locksmith_crypto::Identity;
+use locksmith_dht::{Dht, DhtEvent};
 use locksmith_peer::{PeerListener, PeerSession, SwarmService};
 use locksmith_protocol::AccessMode;
 use locksmith_storage::{DownloadState, Store};
-use download::reconcile_for_resume;
+use locksmith_tracker::TrackerClient;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
@@ -53,7 +55,14 @@ struct EngineInner {
     #[allow(dead_code)]
     event_rx: tokio::sync::Mutex<Option<mpsc::UnboundedReceiver<locksmith_peer::PeerEvent>>>,
     session_tx: mpsc::UnboundedSender<Arc<PeerSession>>,
-    next_download: AtomicU64,
+    /// LAN discovery handle (for dynamic swarm announcements).
+    lan: std::sync::Mutex<Option<locksmith_discovery::LanDiscovery>>,
+    /// Kademlia DHT node, when enabled.
+    dht: std::sync::Mutex<Option<Arc<Dht>>>,
+    /// Tracker client (peer cache + announce helper).
+    tracker: std::sync::Mutex<Option<Arc<TrackerClient>>>,
+    /// engine-wide bandwidth limiter
+    rate: Arc<RateLimiter>,
 }
 
 impl Engine {
@@ -62,9 +71,9 @@ impl Engine {
         std::fs::create_dir_all(&config.data_dir)?;
         let store = Arc::new(Store::open(&config.storage_db_path())?);
         let identity = Arc::new(load_or_create(&config.data_dir)?);
-        let node_id = locksmith_crypto::node_id_from_bytes(
-            &locksmith_crypto::hex_decode(&identity.public_key_hex())?,
-        );
+        let node_id = locksmith_crypto::node_id_from_bytes(&locksmith_crypto::hex_decode(
+            &identity.public_key_hex(),
+        )?);
 
         let (session_tx, mut session_rx) = mpsc::unbounded_channel::<Arc<PeerSession>>();
         let (event_tx, mut event_rx) = mpsc::unbounded_channel::<locksmith_peer::PeerEvent>();
@@ -91,6 +100,10 @@ impl Engine {
             None
         };
 
+        let rate = RateLimiter::new(
+            config.bandwidth.download_limit,
+            config.bandwidth.upload_limit,
+        );
         let engine = Self {
             inner: Arc::new(EngineInner {
                 config,
@@ -103,7 +116,10 @@ impl Engine {
                 peers: DashMap::new(),
                 event_rx: tokio::sync::Mutex::new(None),
                 session_tx,
-                next_download: AtomicU64::new(0),
+                lan: std::sync::Mutex::new(None),
+                dht: std::sync::Mutex::new(None),
+                tracker: std::sync::Mutex::new(None),
+                rate,
             }),
         };
 
@@ -111,7 +127,9 @@ impl Engine {
         let eng = engine.clone();
         tokio::spawn(async move {
             while let Some(session) = session_rx.recv().await {
-                eng.inner.peers.insert(session.peer_node_id().to_string(), session);
+                eng.inner
+                    .peers
+                    .insert(session.peer_node_id().to_string(), session);
             }
         });
         let eng2 = engine.clone();
@@ -120,6 +138,8 @@ impl Engine {
                 eng2.handle_peer_event(ev).await;
             }
         });
+
+        engine.start_discovery().await;
 
         // resume active downloads from DB
         engine.resume_active_downloads().await?;
@@ -194,14 +214,18 @@ impl Engine {
         if let Some(h) = self.inner.downloads.get(id) {
             h.pause();
         }
-        self.inner.store.set_download_state(id, DownloadState::Paused)?;
+        self.inner
+            .store
+            .set_download_state(id, DownloadState::Paused)?;
         Ok(())
     }
 
     pub async fn resume(&self, id: &str) -> Result<()> {
         if let Some(h) = self.inner.downloads.get(id) {
             h.resume();
-            self.inner.store.set_download_state(id, DownloadState::Active)?;
+            self.inner
+                .store
+                .set_download_state(id, DownloadState::Active)?;
             return Ok(());
         }
         // not in memory: restart from DB record
@@ -214,11 +238,12 @@ impl Engine {
             .store
             .get_download(id)?
             .context("no such download")?;
-        self.inner.store.set_download_state(id, DownloadState::Active)?;
+        self.inner
+            .store
+            .set_download_state(id, DownloadState::Active)?;
         // rebuild runtime from persisted manifest JSON
         let mpath = self.data_dir().join("manifests").join(format!("{id}.json"));
-        let bytes = std::fs::read(&mpath)
-            .context("manifest record missing; cannot resume")?;
+        let bytes = std::fs::read(&mpath).context("manifest record missing; cannot resume")?;
         let manifest: locksmith_manifest::Manifest = serde_json::from_slice(&bytes)?;
         let runtime = Arc::new(download::ManifestRuntime::new(manifest, None)?);
         // reconcile piece states against disk
@@ -233,7 +258,9 @@ impl Engine {
         if let Some((_, h)) = self.inner.downloads.remove(id) {
             h.cancel();
         }
-        self.inner.store.set_download_state(id, DownloadState::Cancelled)?;
+        self.inner
+            .store
+            .set_download_state(id, DownloadState::Cancelled)?;
         Ok(())
     }
 
@@ -243,6 +270,105 @@ impl Engine {
         Ok(())
     }
 
+    /// Engine-wide bandwidth limiter (download/upload caps from config).
+    pub fn rate_limiter(&self) -> Arc<RateLimiter> {
+        self.inner.rate.clone()
+    }
+
+    /// DHT node handle, if enabled.
+    pub fn dht(&self) -> Option<Arc<Dht>> {
+        self.inner.dht.lock().unwrap().clone()
+    }
+    /// Tracker client, if enabled.
+    pub fn tracker(&self) -> Option<Arc<TrackerClient>> {
+        self.inner.tracker.lock().unwrap().clone()
+    }
+
+    /// Start LAN multicast discovery, the Kademlia DHT, and the tracker
+    /// client according to `network.*` config. Discovery results feed the
+    /// peer cache in the store, which download tasks poll for candidates.
+    async fn start_discovery(&self) {
+        let cfg = self.inner.config.network.clone();
+
+        if cfg.tracker_enabled {
+            match TrackerClient::new() {
+                Ok(tc) => *self.inner.tracker.lock().unwrap() = Some(Arc::new(tc)),
+                Err(e) => warn!(error=%e, "tracker client init failed"),
+            }
+        }
+
+        if cfg.lan_discovery_enabled {
+            if let Some(l) = &self.inner.listener {
+                let swarms = self.seeded_swarms();
+                match locksmith_discovery::start(
+                    self.inner.node_id.clone(),
+                    l.local_addr,
+                    swarms,
+                    self.inner.identity.clone(),
+                )
+                .await
+                {
+                    Ok((lan, mut rx)) => {
+                        let eng = self.clone();
+                        tokio::spawn(async move {
+                            while let Some(ev) = rx.recv().await {
+                                if let locksmith_discovery::DiscoveryEvent::Peer {
+                                    node_id,
+                                    addr,
+                                    swarms,
+                                } = ev
+                                {
+                                    for sid in swarms {
+                                        if let Err(e) = eng.store().upsert_peer(
+                                            &sid,
+                                            &addr.to_string(),
+                                            &node_id,
+                                        ) {
+                                            warn!(error=%e, "lan peer cache failed");
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                        *self.inner.lan.lock().unwrap() = Some(lan);
+                        info!("lan discovery started");
+                    }
+                    Err(e) => warn!(error=%e, "lan discovery failed to start"),
+                }
+            }
+        }
+
+        if cfg.dht_enabled {
+            let bind: SocketAddr = "0.0.0.0:0".parse().unwrap();
+            match Dht::start(bind, &self.inner.identity.public_key_hex()).await {
+                Ok((dht, mut rx)) => {
+                    let dht = Arc::new(dht);
+                    info!(node=%dht.node_id(), addr=%dht.listen_addr(), "dht started");
+                    if !cfg.dht_bootstrap.is_empty() {
+                        let boot = cfg.dht_bootstrap.clone();
+                        let d = dht.clone();
+                        tokio::spawn(async move { d.bootstrap(&boot).await });
+                    }
+                    let eng = self.clone();
+                    tokio::spawn(async move {
+                        while let Some(DhtEvent::Peers { info_hash, peers }) = rx.recv().await {
+                            for p in peers {
+                                let addr = format!("{}:{}", p.addr, p.port);
+                                if let Err(e) =
+                                    eng.store().upsert_peer(&info_hash, &addr, &p.node_id)
+                                {
+                                    warn!(error=%e, "dht peer cache failed");
+                                }
+                            }
+                        }
+                    });
+                    *self.inner.dht.lock().unwrap() = Some(dht);
+                }
+                Err(e) => warn!(error=%e, "dht failed to start"),
+            }
+        }
+    }
+
     /// Register a seeding swarm (files on local disk described by manifest).
     pub async fn seed_swarm(
         &self,
@@ -250,17 +376,22 @@ impl Engine {
         base_dir: PathBuf,
         password: Option<String>,
     ) -> Result<String> {
-        let service = FileSwarmService::new(
-            manifest,
-            base_dir,
-            password,
-            self.inner.identity.clone(),
-        )?;
+        let service =
+            FileSwarmService::new(manifest, base_dir, password, self.inner.identity.clone())?;
         let swarm_id = service.swarm_id().to_string();
         if let Some(l) = &self.inner.listener {
             l.add_swarm(service.clone());
         }
+        service.set_rate_limiter(self.rate_limiter());
         self.inner.seeds.insert(swarm_id.clone(), service.clone());
+        if let Some(lan) = self.inner.lan.lock().unwrap().as_ref() {
+            lan.update_swarms(self.seeded_swarms());
+        }
+        if let (Some(dht), Some(addr)) = (self.dht(), self.listener_addr()) {
+            let d = dht.clone();
+            let sid = swarm_id.clone();
+            tokio::spawn(async move { d.announce_peer(&sid, addr).await });
+        }
         info!(%swarm_id, "seeding swarm registered");
         Ok(swarm_id)
     }
@@ -269,6 +400,9 @@ impl Engine {
         self.inner.seeds.remove(swarm_id);
         if let Some(l) = &self.inner.listener {
             l.remove_swarm(swarm_id);
+        }
+        if let Some(lan) = self.inner.lan.lock().unwrap().as_ref() {
+            lan.update_swarms(self.seeded_swarms());
         }
     }
 
@@ -294,7 +428,10 @@ impl Engine {
 
     /// Known peers (from discovery/PEX/tracker caches).
     pub fn known_peers(&self, swarm_id: &str) -> Vec<(String, String)> {
-        self.inner.store.peers_for_swarm(swarm_id, 200).unwrap_or_default()
+        self.inner
+            .store
+            .peers_for_swarm(swarm_id, 200)
+            .unwrap_or_default()
     }
 
     /// Connected peer sessions.
@@ -381,7 +518,8 @@ fn reconcile_record(store: &Store, rec: &locksmith_storage::DownloadRecord) {
             let piece = &data[start..end];
             let actual = locksmith_crypto::hex_encode(&piece_hash(piece));
             if actual == expected_hex.to_lowercase() {
-                let _ = store.force_piece_state(&rec.id, f.file_index, pi as u64, PieceState::Verified);
+                let _ =
+                    store.force_piece_state(&rec.id, f.file_index, pi as u64, PieceState::Verified);
             }
         }
     }

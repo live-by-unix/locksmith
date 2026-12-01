@@ -34,4 +34,6 @@ locksmith-http = { path = "../locksmith-http" }
 locksmith-scheduler = { path = "../locksmith-scheduler" }
 locksmith-peer = { path = "../locksmith-peer" }
 locksmith-discovery = { path = "../locksmith-discovery" }
+locksmith-dht = { path = "../locksmith-dht" }
+locksmith-tracker = { path = "../locksmith-tracker" }
 locksmith-config = { path = "../locksmith-config" }

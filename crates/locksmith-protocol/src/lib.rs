@@ -263,7 +263,9 @@ pub fn encode_piece_payload(file_index: u32, piece_index: u64, data: &[u8]) -> V
 /// Decode a Piece frame payload.
 pub fn decode_piece_payload(payload: &[u8]) -> Result<(u32, u64, &[u8])> {
     if payload.len() < 12 {
-        return Err(ProtocolError::InvalidFrame("piece payload too short".into()));
+        return Err(ProtocolError::InvalidFrame(
+            "piece payload too short".into(),
+        ));
     }
     let file_index = u32::from_be_bytes(payload[0..4].try_into().unwrap());
     let piece_index = u64::from_be_bytes(payload[4..12].try_into().unwrap());
@@ -287,7 +289,7 @@ pub fn bitfield_get(bitfield: &[u8], index: usize) -> bool {
 
 /// Number of bytes needed for a bitfield covering `num_pieces` pieces.
 pub fn bitfield_len(num_pieces: u64) -> usize {
-    ((num_pieces as usize) + 7) / 8
+    (num_pieces as usize).div_ceil(8)
 }
 
 /// Allocate a zeroed bitfield covering `num_pieces` pieces.
@@ -309,9 +311,7 @@ pub fn frame(msg_type: u8, payload: &[u8]) -> Result<Vec<u8>> {
 
 /// Read exactly one frame: `[u32 len][u8 type][len payload bytes]`.
 /// `len` covers only the payload, not the type byte.
-pub async fn read_frame<R: tokio::io::AsyncRead + Unpin>(
-    reader: &mut R,
-) -> Result<(u8, Vec<u8>)> {
+pub async fn read_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> Result<(u8, Vec<u8>)> {
     use tokio::io::AsyncReadExt;
     let mut len_buf = [0u8; 4];
     match reader.read_exact(&mut len_buf).await {
@@ -350,7 +350,10 @@ mod tests {
 
     #[test]
     fn control_roundtrip() {
-        let m = ControlMessage::Have(Have { file_index: 2, piece_index: 42 });
+        let m = ControlMessage::Have(Have {
+            file_index: 2,
+            piece_index: 42,
+        });
         let bytes = encode_control(&m).unwrap();
         let back = decode_control(&bytes).unwrap();
         match back {
@@ -364,7 +367,11 @@ mod tests {
 
     #[tokio::test]
     async fn frame_roundtrip() {
-        let framed = frame(msg::HAVE, br#"{"type":"have","file_index":1,"piece_index":2}"#).unwrap();
+        let framed = frame(
+            msg::HAVE,
+            br#"{"type":"have","file_index":1,"piece_index":2}"#,
+        )
+        .unwrap();
         let mut cursor = std::io::Cursor::new(framed);
         let (ty, payload) = read_frame(&mut cursor).await.unwrap();
         assert_eq!(ty, msg::HAVE);

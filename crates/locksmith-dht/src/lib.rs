@@ -10,19 +10,19 @@
 //! This is intentionally simple: no persistence, no replication beyond the
 //! responding node's own peer store.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
-use tracing::{debug, warn};
+use tracing::debug;
 
 pub const K: usize = 8;
 pub const ALPHA: usize = 3;
@@ -96,14 +96,35 @@ pub struct DhtPeer {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Msg {
-    Ping { node_id: String },
-    Pong { node_id: String },
-    FindNode { node_id: String, target: String },
-    FindNodeResp { nodes: Vec<DhtNode> },
-    GetPeers { node_id: String, info_hash: String },
-    GetPeersResp { peers: Vec<DhtPeer>, nodes: Vec<DhtNode> },
-    AnnouncePeer { node_id: String, info_hash: String, peer: DhtPeer },
-    Error { reason: String },
+    Ping {
+        node_id: String,
+    },
+    Pong {
+        node_id: String,
+    },
+    FindNode {
+        node_id: String,
+        target: String,
+    },
+    FindNodeResp {
+        nodes: Vec<DhtNode>,
+    },
+    GetPeers {
+        node_id: String,
+        info_hash: String,
+    },
+    GetPeersResp {
+        peers: Vec<DhtPeer>,
+        nodes: Vec<DhtNode>,
+    },
+    AnnouncePeer {
+        node_id: String,
+        info_hash: String,
+        peer: DhtPeer,
+    },
+    Error {
+        reason: String,
+    },
 }
 
 // ---------- routing table ----------
@@ -114,7 +135,9 @@ struct Bucket {
 
 impl Bucket {
     fn new() -> Self {
-        Bucket { nodes: VecDeque::new() }
+        Bucket {
+            nodes: VecDeque::new(),
+        }
     }
 }
 
@@ -135,8 +158,8 @@ impl RoutingTable {
     }
 
     fn bucket_index(&self, id: &[u8; 32]) -> usize {
-        for i in 0..32 {
-            let x = self.my_id[i] ^ id[i];
+        for (i, (a, b)) in self.my_id.iter().zip(id.iter()).enumerate() {
+            let x = a ^ b;
             if x != 0 {
                 return i * 8 + (7 - x.leading_zeros() as usize);
             }
@@ -182,6 +205,10 @@ impl RoutingTable {
     pub fn len(&self) -> usize {
         self.buckets.iter().map(|b| b.nodes.len()).sum()
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 // ---------- DHT node ----------
@@ -190,7 +217,10 @@ impl RoutingTable {
 #[derive(Debug)]
 pub enum DhtEvent {
     /// Peers found for an info_hash (swarm_id).
-    Peers { info_hash: String, peers: Vec<DhtPeer> },
+    Peers {
+        info_hash: String,
+        peers: Vec<DhtPeer>,
+    },
 }
 
 /// A running DHT node.
@@ -206,7 +236,10 @@ pub struct Dht {
 
 impl Dht {
     /// Bind a UDP socket and start serving. `pubkey_hex` seeds our node id.
-    pub async fn start(listen: SocketAddr, pubkey_hex: &str) -> Result<(Self, mpsc::UnboundedReceiver<DhtEvent>)> {
+    pub async fn start(
+        listen: SocketAddr,
+        pubkey_hex: &str,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<DhtEvent>)> {
         let socket = UdpSocket::bind(listen).await?;
         let my_id = node_id_from_pubkey(pubkey_hex);
         let my_id_hex = hex32(&my_id);
@@ -228,7 +261,9 @@ impl Dht {
     }
 
     pub fn listen_addr(&self) -> SocketAddr {
-        self.socket.local_addr().unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap())
+        self.socket
+            .local_addr()
+            .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap())
     }
 
     pub fn routing_len(&self) -> usize {
@@ -246,8 +281,12 @@ impl Dht {
             let mut buf = vec![0u8; 65536];
             loop {
                 let sock = socket.clone();
-                let Ok((n, src)) = socket.recv_from(&mut buf).await else { continue };
-                let Ok(msg) = serde_json::from_slice::<Msg>(&buf[..n]) else { continue };
+                let Ok((n, src)) = socket.recv_from(&mut buf).await else {
+                    continue;
+                };
+                let Ok(msg) = serde_json::from_slice::<Msg>(&buf[..n]) else {
+                    continue;
+                };
                 let routing = routing.clone();
                 let peer_store = peer_store.clone();
                 let pending = pending.clone();
@@ -255,7 +294,14 @@ impl Dht {
                 let my_id_hex = my_id_hex.clone();
                 tokio::spawn(async move {
                     if let Err(e) = handle_message(
-                        &sock, &routing, &peer_store, &pending, &event_tx, &my_id_hex, src, msg,
+                        &sock,
+                        &routing,
+                        &peer_store,
+                        &pending,
+                        &event_tx,
+                        &my_id_hex,
+                        src,
+                        msg,
                     )
                     .await
                     {
@@ -310,10 +356,14 @@ impl Dht {
                 seen.insert(format!("q{}", n.node_id));
                 if let Some(addr) = n.socket() {
                     if let Ok(Msg::FindNodeResp { nodes }) = self
-                        .rpc(addr, &Msg::FindNode {
-                            node_id: self.my_id_hex.clone(),
-                            target: target_hex.to_string(),
-                        }, |m| matches!(m, Msg::FindNodeResp { .. }))
+                        .rpc(
+                            addr,
+                            &Msg::FindNode {
+                                node_id: self.my_id_hex.clone(),
+                                target: target_hex.to_string(),
+                            },
+                            |m| matches!(m, Msg::FindNodeResp { .. }),
+                        )
                         .await
                     {
                         for nn in nodes {
@@ -376,10 +426,14 @@ impl Dht {
                 seen.insert(format!("q{}", n.node_id));
                 if let Some(addr) = n.socket() {
                     if let Ok(Msg::GetPeersResp { peers, nodes }) = self
-                        .rpc(addr, &Msg::GetPeers {
-                            node_id: self.my_id_hex.clone(),
-                            info_hash: hash.clone(),
-                        }, |m| matches!(m, Msg::GetPeersResp { .. }))
+                        .rpc(
+                            addr,
+                            &Msg::GetPeers {
+                                node_id: self.my_id_hex.clone(),
+                                info_hash: hash.clone(),
+                            },
+                            |m| matches!(m, Msg::GetPeersResp { .. }),
+                        )
                         .await
                     {
                         all_peers.extend(peers);
@@ -446,7 +500,9 @@ impl Dht {
     pub async fn bootstrap(&self, addrs: &[String]) {
         for a in addrs {
             if let Ok(addr) = a.parse::<SocketAddr>() {
-                let msg = Msg::Ping { node_id: self.my_id_hex.clone() };
+                let msg = Msg::Ping {
+                    node_id: self.my_id_hex.clone(),
+                };
                 if let Ok(data) = serde_json::to_vec(&msg) {
                     let _ = self.socket.send_to(&data, addr).await;
                 }
@@ -456,47 +512,58 @@ impl Dht {
 }
 
 /// Handle one inbound datagram.
+#[allow(clippy::too_many_arguments)]
 async fn handle_message(
     socket: &Arc<UdpSocket>,
     routing: &Arc<RwLock<RoutingTable>>,
     peer_store: &Arc<DashMap<String, Vec<DhtPeer>>>,
     pending: &Arc<DashMap<String, tokio::sync::oneshot::Sender<Msg>>>,
-    event_tx: &mpsc::UnboundedSender<DhtEvent>,
+    _event_tx: &mpsc::UnboundedSender<DhtEvent>,
     my_id_hex: &str,
     src: SocketAddr,
     msg: Msg,
 ) -> Result<()> {
     // Learn sender if it told us its node_id.
     let sender_id = match &msg {
-        Msg::Ping { node_id } | Msg::Pong { node_id } | Msg::FindNode { node_id, .. }
-        | Msg::GetPeers { node_id, .. } | Msg::AnnouncePeer { node_id, .. } => Some(node_id.clone()),
+        Msg::Ping { node_id }
+        | Msg::Pong { node_id }
+        | Msg::FindNode { node_id, .. }
+        | Msg::GetPeers { node_id, .. }
+        | Msg::AnnouncePeer { node_id, .. } => Some(node_id.clone()),
         _ => None,
     };
     if let Some(nid) = sender_id {
         if let Some(id) = hex_to_32(&nid) {
-            routing.write().insert(DhtNode { node_id: nid, addr: src.to_string() });
+            routing.write().insert(DhtNode {
+                node_id: nid,
+                addr: src.to_string(),
+            });
             let _ = id;
         }
     }
 
     let reply = match msg {
-        Msg::Ping { .. } => Some(Msg::Pong { node_id: my_id_hex.to_string() }),
+        Msg::Ping { .. } => Some(Msg::Pong {
+            node_id: my_id_hex.to_string(),
+        }),
         Msg::FindNode { target, .. } => {
             let t = hex_to_32(&target).unwrap_or([0u8; 32]);
             let nodes = routing.read().closest(&t, K);
             Some(Msg::FindNodeResp { nodes })
         }
         Msg::GetPeers { info_hash, .. } => {
-            let peers = peer_store.get(&info_hash).map(|v| v.clone()).unwrap_or_default();
+            let peers = peer_store
+                .get(&info_hash)
+                .map(|v| v.clone())
+                .unwrap_or_default();
             let t = hex_to_32(&info_hash).unwrap_or([0u8; 32]);
             let nodes = routing.read().closest(&t, K);
             Some(Msg::GetPeersResp { peers, nodes })
         }
-        Msg::AnnouncePeer { info_hash, peer, .. } => {
-            peer_store
-                .entry(info_hash)
-                .or_default()
-                .push(peer);
+        Msg::AnnouncePeer {
+            info_hash, peer, ..
+        } => {
+            peer_store.entry(info_hash).or_default().push(peer);
             None
         }
         Msg::Pong { .. } | Msg::FindNodeResp { .. } | Msg::GetPeersResp { .. } => {
@@ -526,11 +593,8 @@ async fn handle_message(
 
 /// Spawn a background task that periodically re-announces all local swarms.
 /// `swarm_provider` returns (info_hash_hex, listen_addr) pairs.
-pub fn spawn_announcer<F, Fut>(
-    dht: Arc<Dht>,
-    interval: Duration,
-    mut provider: F,
-) where
+pub fn spawn_announcer<F, Fut>(dht: Arc<Dht>, interval: Duration, mut provider: F)
+where
     F: FnMut() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Vec<(String, SocketAddr)>> + Send,
 {

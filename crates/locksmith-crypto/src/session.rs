@@ -11,7 +11,7 @@ use hkdf::Hkdf;
 use rand::RngCore;
 use zeroize::Zeroize;
 
-use crate::{random_bytes, CryptoError, Result};
+use crate::{CryptoError, Result};
 
 pub const KEY_LEN: usize = 32;
 pub const NONCE_LEN: usize = 12;
@@ -20,13 +20,19 @@ pub const NONCE_LEN: usize = 12;
 pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; KEY_LEN] {
     let hk = Hkdf::<sha2::Sha256>::new(Some(salt), ikm);
     let mut okm = [0u8; KEY_LEN];
-    hk.expand(info, &mut okm).expect("HKDF expand to 32 bytes cannot fail");
+    hk.expand(info, &mut okm)
+        .expect("HKDF expand to 32 bytes cannot fail");
     okm
 }
 
 /// Derive two independent keys (e.g. send/recv or session/content) from one
 /// master secret using distinct info strings.
-pub fn derive_key_pair(master: &[u8], salt: &[u8], info_a: &[u8], info_b: &[u8]) -> ([u8; 32], [u8; 32]) {
+pub fn derive_key_pair(
+    master: &[u8],
+    salt: &[u8],
+    info_a: &[u8],
+    info_b: &[u8],
+) -> ([u8; 32], [u8; 32]) {
     (
         hkdf_sha256(master, salt, info_a),
         hkdf_sha256(master, salt, info_b),
@@ -43,7 +49,13 @@ pub fn aes_gcm_encrypt(
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
     let nonce = Nonce::from_slice(nonce);
     let ct = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad })
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|e| CryptoError::Encryption(e.to_string()))?;
     let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
     out.extend_from_slice(nonce);
@@ -52,11 +64,7 @@ pub fn aes_gcm_encrypt(
 }
 
 /// Decrypt a blob produced by `aes_gcm_encrypt` (`nonce || ct||tag`).
-pub fn aes_gcm_decrypt(
-    key: &[u8; KEY_LEN],
-    aad: &[u8],
-    blob: &[u8],
-) -> Result<Vec<u8>> {
+pub fn aes_gcm_decrypt(key: &[u8; KEY_LEN], aad: &[u8], blob: &[u8]) -> Result<Vec<u8>> {
     if blob.len() < NONCE_LEN + 16 {
         return Err(CryptoError::DecryptionFailed);
     }
@@ -76,7 +84,6 @@ pub fn random_nonce() -> [u8; NONCE_LEN] {
 }
 
 /// ---- Layer 1: session encryption ----
-
 /// A unidirectional session cipher with a monotonically increasing nonce
 /// counter (96-bit: 4-byte random prefix + 8-byte counter, never reused within
 /// a session; sessions are ephemeral so nonces are not persisted).
@@ -155,7 +162,6 @@ fn sha2_labeled(context: &[u8], label: &[u8]) -> [u8; 32] {
 }
 
 /// ---- Layer 2: content encryption ----
-
 /// Encrypt a single piece's plaintext for swarm content protection.
 /// AAD binds: swarm_id || file_index || piece_index || piece_size.
 /// Output: nonce(12) || ciphertext||tag.

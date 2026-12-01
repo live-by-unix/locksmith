@@ -58,10 +58,7 @@ struct DemoState {
 }
 
 #[derive(Deserialize)]
-struct RunRequest {
-    #[serde(default)]
-    files: Option<usize>,
-}
+struct RunRequest {}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -75,9 +72,12 @@ async fn main() -> Result<()> {
     let mut cfg = Config::default();
     cfg.general.data_directory = workdir.join("data").display().to_string();
     cfg.network.listen_addr = "127.0.0.1:0".into();
-    let ecfg = EngineConfig::from_config(&cfg);
+    let _ecfg = EngineConfig::from_config(&cfg);
 
-    let state = Arc::new(DemoState { engine: Mutex::new(None), workdir });
+    let state = Arc::new(DemoState {
+        engine: Mutex::new(None),
+        workdir,
+    });
     let app = Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
         .route("/api/status", get(status))
@@ -131,9 +131,13 @@ async fn demo_inner(state: &DemoState) -> Result<serde_json::Value> {
     // generate 3 deterministic files
     let mut inputs = Vec::new();
     let mut file_infos = Vec::new();
-    for (i, (name, size)) in [("alpha.txt", 300_000usize), ("beta.bin", 500_000), ("gamma.md", 120_000)]
-        .iter()
-        .enumerate()
+    for (i, (name, size)) in [
+        ("alpha.txt", 300_000usize),
+        ("beta.bin", 500_000),
+        ("gamma.md", 120_000),
+    ]
+    .iter()
+    .enumerate()
     {
         let p = files_dir.join(name);
         let mut data = Vec::with_capacity(*size);
@@ -165,7 +169,9 @@ async fn demo_inner(state: &DemoState) -> Result<serde_json::Value> {
         },
     )?;
 
-    let swarm_id = e.seed_swarm(manifest.clone(), files_dir.clone(), None).await?;
+    let swarm_id = e
+        .seed_swarm(manifest.clone(), files_dir.clone(), None)
+        .await?;
 
     // A second engine acts as the leecher; it fetches pieces from the
     // seeder's P2P listener — the real end-to-end path.

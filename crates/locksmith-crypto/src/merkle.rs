@@ -74,7 +74,11 @@ impl MerkleTree {
             let mut i = 0;
             while i < level.len() {
                 let left = level[i];
-                let right = if i + 1 < level.len() { level[i + 1] } else { level[i] };
+                let right = if i + 1 < level.len() {
+                    level[i + 1]
+                } else {
+                    level[i]
+                };
                 next.push(node_hash(&left, &right));
                 i += 2;
             }
@@ -107,7 +111,11 @@ impl MerkleTree {
         for level in &self.levels[..self.levels.len() - 1] {
             let sibling = if idx % 2 == 0 {
                 // we are left child; sibling is right, or self if odd count
-                if idx + 1 < level.len() { level[idx + 1] } else { level[idx] }
+                if idx + 1 < level.len() {
+                    level[idx + 1]
+                } else {
+                    level[idx]
+                }
             } else {
                 level[idx - 1]
             };
@@ -179,12 +187,11 @@ impl MerkleProof {
 }
 
 /// Convenience: produce a proof for piece `index` given piece hashes and root.
-pub fn make_proof(
-    piece_hashes: &[[u8; 32]],
-    piece_index: usize,
-) -> Result<Option<MerkleProof>> {
+pub fn make_proof(piece_hashes: &[[u8; 32]], piece_index: usize) -> Result<Option<MerkleProof>> {
     let tree = MerkleTree::from_piece_hashes(piece_hashes);
-    let root = tree.root().ok_or_else(|| CryptoError::InvalidInput("empty tree".into()))?;
+    let root = tree
+        .root()
+        .ok_or_else(|| CryptoError::InvalidInput("empty tree".into()))?;
     let siblings = tree.proof(piece_index).ok_or_else(|| {
         CryptoError::InvalidInput(format!("piece index {piece_index} out of range"))
     })?;
@@ -208,7 +215,7 @@ mod tests {
         let root = tree.root().unwrap();
         assert_eq!(tree.leaf_count(), 1);
         // single leaf tree: root is the leaf itself? Our construction pushes
-        // level then next; with one leaf, levels = [leaves, [node_hash(l,l)]]? 
+        // level then next; with one leaf, levels = [leaves, [node_hash(l,l)]]?
         // Actually loop: level=[leaf]; next=[node(leaf,leaf)] pushed as level,
         // then levels.push(level) etc. Verify proof roundtrip instead.
         let proof = tree.proof(0).unwrap();
@@ -228,15 +235,15 @@ mod tests {
         let refs: Vec<&[u8]> = pieces.iter().map(|p| p.as_slice()).collect();
         let tree = MerkleTree::from_pieces(&refs);
         let root = tree.root().unwrap();
-        for i in 0..7 {
+        for (i, piece) in pieces.iter().enumerate() {
             let proof = tree.proof(i).unwrap();
             let p = MerkleProof {
                 piece_index: i as u64,
-                piece_hash: piece_hash(&pieces[i]),
+                piece_hash: piece_hash(piece),
                 siblings: proof,
                 root,
             };
-            assert!(p.verify(&pieces[i]).unwrap(), "piece {i}");
+            assert!(p.verify(piece).unwrap(), "piece {i}");
         }
         // wrong piece fails
         let bad = MerkleProof {

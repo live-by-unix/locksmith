@@ -128,7 +128,9 @@ fn default_encryption() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum AccessModeInfo {
+    #[default]
     Public,
     /// Manifest itself is password-protected AND swarm auth uses the password.
     Password,
@@ -143,12 +145,6 @@ pub struct AccessInfo {
     /// For restricted swarms: allowed Ed25519 public keys (hex).
     #[serde(default)]
     pub allowed_keys: Vec<String>,
-}
-
-impl Default for AccessModeInfo {
-    fn default() -> Self {
-        AccessModeInfo::Public
-    }
 }
 
 fn default_access() -> AccessModeInfo {
@@ -282,7 +278,10 @@ impl SmithDocument {
                 .as_ref()
                 .ok_or_else(|| ManifestError::Invalid("missing manifest".into())),
             "protected" => Err(ManifestError::Protected),
-            _ => Err(ManifestError::Invalid(format!("unknown kind {}", self.kind))),
+            _ => Err(ManifestError::Invalid(format!(
+                "unknown kind {}",
+                self.kind
+            ))),
         }
     }
 
@@ -293,7 +292,10 @@ impl SmithDocument {
                 .manifest
                 .ok_or_else(|| ManifestError::Invalid("missing manifest".into())),
             "protected" => Err(ManifestError::Protected),
-            _ => Err(ManifestError::Invalid(format!("unknown kind {}", self.kind))),
+            _ => Err(ManifestError::Invalid(format!(
+                "unknown kind {}",
+                self.kind
+            ))),
         }
     }
 
@@ -306,8 +308,8 @@ impl SmithDocument {
         let envelope = self
             .protection
             .ok_or_else(|| ManifestError::Invalid("missing protection envelope".into()))?;
-        let plaintext = decrypt_blob(&envelope, password)
-            .map_err(|_| ManifestError::WrongPassword)?;
+        let plaintext =
+            decrypt_blob(&envelope, password).map_err(|_| ManifestError::WrongPassword)?;
         let inner: Manifest = serde_json::from_slice(&plaintext)?;
         inner.validate()?;
         Ok(SmithDocument::plain(inner))
@@ -331,22 +333,26 @@ impl SmithDocument {
     /// Validate outer document invariants.
     fn validate(&self) -> Result<()> {
         if self.format != FORMAT {
-            return Err(ManifestError::Invalid(format!("bad format {}", self.format)));
+            return Err(ManifestError::Invalid(format!(
+                "bad format {}",
+                self.format
+            )));
         }
         if self.version != SUPPORTED_VERSION {
             return Err(ManifestError::UnsupportedVersion(self.version));
         }
         match self.kind.as_str() {
             "manifest" => {
-                let m = self
-                    .manifest
-                    .as_ref()
-                    .ok_or_else(|| ManifestError::Invalid("kind=manifest but no manifest".into()))?;
+                let m = self.manifest.as_ref().ok_or_else(|| {
+                    ManifestError::Invalid("kind=manifest but no manifest".into())
+                })?;
                 m.validate()?;
             }
             "protected" => {
                 if self.protection.is_none() {
-                    return Err(ManifestError::Invalid("kind=protected but no envelope".into()));
+                    return Err(ManifestError::Invalid(
+                        "kind=protected but no envelope".into(),
+                    ));
                 }
             }
             other => return Err(ManifestError::Invalid(format!("unknown kind {other}"))),
@@ -368,7 +374,9 @@ impl SmithDocument {
     pub fn signed_payload(&self) -> Result<Vec<u8>> {
         match self.kind.as_str() {
             "manifest" => {
-                let m = self.manifest().map_err(|_| ManifestError::Invalid("no manifest".into()))?;
+                let m = self
+                    .manifest()
+                    .map_err(|_| ManifestError::Invalid("no manifest".into()))?;
                 Ok(serde_json::to_vec(&UnsignedManifest(m))?)
             }
             "protected" => {
@@ -435,7 +443,10 @@ impl Serialize for UnsignedManifest<'_> {
 impl Manifest {
     pub fn validate(&self) -> Result<()> {
         if self.format != FORMAT {
-            return Err(ManifestError::Invalid(format!("bad format {}", self.format)));
+            return Err(ManifestError::Invalid(format!(
+                "bad format {}",
+                self.format
+            )));
         }
         if self.version != SUPPORTED_VERSION {
             return Err(ManifestError::UnsupportedVersion(self.version));
@@ -538,7 +549,7 @@ fn piece_count(size: u64, piece_size: u64) -> u64 {
     if size == 0 {
         0
     } else {
-        (size + piece_size - 1) / piece_size
+        size.div_ceil(piece_size)
     }
 }
 
@@ -615,14 +626,11 @@ fn default_name(inputs: &[PathBuf]) -> String {
 
 /// Recursively collect files under `root`; `display_root` is stripped to form
 /// manifest-relative paths.
-fn collect_path(
-    root: &Path,
-    current: &Path,
-    out: &mut Vec<(PathBuf, String)>,
-) -> Result<()> {
+fn collect_path(root: &Path, current: &Path, out: &mut Vec<(PathBuf, String)>) -> Result<()> {
     let meta = std::fs::metadata(current)?;
     if meta.is_dir() {
-        let mut entries: Vec<_> = std::fs::read_dir(current)?.collect::<std::result::Result<_, _>>()?;
+        let mut entries: Vec<_> =
+            std::fs::read_dir(current)?.collect::<std::result::Result<_, _>>()?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let p = e.path();
@@ -647,10 +655,7 @@ fn collect_path(
 }
 
 /// Hash a set of collected files into `ManifestFile`s.
-pub fn hash_files(
-    collected: &[(PathBuf, String)],
-    piece_size: u64,
-) -> Result<Vec<ManifestFile>> {
+pub fn hash_files(collected: &[(PathBuf, String)], piece_size: u64) -> Result<Vec<ManifestFile>> {
     let mut out = Vec::with_capacity(collected.len());
     for (path, rel) in collected {
         let data = std::fs::read(path)?;
@@ -690,7 +695,9 @@ pub fn hash_files(
             merkle_root: hex_encode(&root),
             executable,
             mtime_unix: meta.modified().ok().and_then(|t| {
-                t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+                t.duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs() as i64)
             }),
         });
     }
@@ -721,10 +728,7 @@ pub fn create_manifest(inputs: &[PathBuf], opts: &CreateOptions) -> Result<Manif
     let mut manifest = Manifest {
         format: FORMAT.into(),
         version: SUPPORTED_VERSION,
-        name: opts
-            .name
-            .clone()
-            .unwrap_or_else(|| default_name(inputs)),
+        name: opts.name.clone().unwrap_or_else(|| default_name(inputs)),
         swarm_id: Uuid::new_v4().to_string(),
         piece_size: opts.piece_size,
         created_at: chrono::Utc::now().to_rfc3339(),

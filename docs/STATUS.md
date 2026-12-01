@@ -19,8 +19,14 @@ Last updated: initial implementation pass.
   reconcile-on-boot, peer session registry.
 - Scheduler: rarest-first, leases, endgame duplicates, per-source stats.
 - HTTP: multi-mirror Range downloader, per-piece verify, health tracking.
-- Discovery: LAN multicast, bencode tracker client + minimal server, PEX
-  cache, minimal Kademlia DHT (UDP/JSON, no persistence/replication).
+- Discovery: LAN multicast (Ed25519-signed beacons), bencode tracker
+  client + minimal server, PEX cache, minimal Kademlia DHT
+  (UDP/JSON, no persistence/replication). Discovery is wired into the
+  engine: LAN peers, tracker announces, and DHT get_peers/announce all
+  feed the peer cache that download tasks poll.
+- Bandwidth: token-bucket limiter enforcing `bandwidth.download_limit` /
+  `upload_limit` engine-wide (download side throttles verified-piece
+  throughput; upload side throttles seeder piece responses).
 - Front-ends: full CLI, working ratatui TUI, GUI backend command layer,
   `locksmith-core` admin API (bearer auth, downloads/peers/swarms/seed).
 - Tests: unit tests in crypto/protocol/manifest/storage/scheduler/http/
@@ -37,10 +43,10 @@ Last updated: initial implementation pass.
   defenses (no bucket eviction on bad RPCs, no RTT tracking).
 - **Tracker** — client + minimal in-memory server; no UDP tracker, no
   scrape-only mode separation, no load balancing beyond round-robin.
-- **LAN discovery** — IPv4 multicast only; beacons carry no signature
-  (accept spoofed peers; swarm auth still gates access).
-- **Bandwidth limits** — config fields exist; enforcement is per-source
-  concurrency, not a token-bucket rate limiter.
+- **LAN discovery** — IPv4 multicast only; beacons are now Ed25519-signed
+  and forged beacons are dropped (IPv6 multicast not implemented).
+- **DHT persistence** — routing table and peer store are in-memory only;
+  nodes re-bootstrap each run.
 - **Multi-file HTTP mirrors** — `{path}` templating and base+relpath
   fallback only; no per-file mirror lists beyond that.
 - **End-to-end encrypted restricted swarms** — restricted auth works, but

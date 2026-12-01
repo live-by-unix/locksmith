@@ -25,6 +25,8 @@ pub struct FileSwarmService {
     #[allow(dead_code)]
     identity: Arc<locksmith_crypto::Identity>,
     piece_counts: Vec<u64>,
+    /// Upload bandwidth limiter (set by engine after construction).
+    rate: parking_lot::RwLock<Option<Arc<crate::RateLimiter>>>,
 }
 
 impl FileSwarmService {
@@ -41,7 +43,7 @@ impl FileSwarmService {
                 if f.size == 0 {
                     0
                 } else {
-                    (f.size + manifest.piece_size - 1) / manifest.piece_size
+                    f.size.div_ceil(manifest.piece_size)
                 }
             })
             .collect();
@@ -49,9 +51,10 @@ impl FileSwarmService {
         // Unwrap content key if content encryption enabled.
         let mut content_key = None;
         if manifest.encryption.enabled {
-            if let (Some(wrapped), Some(kdf)) =
-                (&manifest.encryption.wrapped_key_b64, &manifest.encryption.kdf)
-            {
+            if let (Some(wrapped), Some(kdf)) = (
+                &manifest.encryption.wrapped_key_b64,
+                &manifest.encryption.kdf,
+            ) {
                 let pw = password.clone().ok_or_else(|| {
                     locksmith_peer::PeerError::AuthRejected(
                         "content-encrypted swarm requires password to seed".into(),
@@ -59,14 +62,13 @@ impl FileSwarmService {
                 })?;
                 let kek = derive_kek(&pw, kdf)
                     .map_err(|e| locksmith_peer::PeerError::AuthRejected(e.to_string()))?;
-                let blob = base64_decode(wrapped)
-                    .map_err(|_| locksmith_peer::PeerError::AuthRejected("bad wrapped key".into()))?;
-                let key_bytes = aes_gcm_decrypt(
-                    &kek,
-                    b"locksmith/content-key/v1",
-                    &blob,
-                )
-                .map_err(|_| locksmith_peer::PeerError::AuthRejected("content key unwrap failed".into()))?;
+                let blob = base64_decode(wrapped).map_err(|_| {
+                    locksmith_peer::PeerError::AuthRejected("bad wrapped key".into())
+                })?;
+                let key_bytes =
+                    aes_gcm_decrypt(&kek, b"locksmith/content-key/v1", &blob).map_err(|_| {
+                        locksmith_peer::PeerError::AuthRejected("content key unwrap failed".into())
+                    })?;
                 if key_bytes.len() == 32 {
                     let mut k = [0u8; 32];
                     k.copy_from_slice(&key_bytes);
@@ -82,7 +84,13 @@ impl FileSwarmService {
             content_key,
             identity,
             piece_counts,
+            rate: parking_lot::RwLock::new(None),
         }))
+    }
+
+    /// Attach the engine-wide upload bandwidth limiter.
+    pub fn set_rate_limiter(&self, rate: Arc<crate::RateLimiter>) {
+        *self.rate.write() = Some(rate);
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -119,7 +127,9 @@ impl FileSwarmService {
             .ok_or_else(|| locksmith_peer::PeerError::Handshake("bad file index".into()))?;
         let count = self.piece_counts[file_index as usize];
         if piece_index >= count {
-            return Err(locksmith_peer::PeerError::Handshake("bad piece index".into()));
+            return Err(locksmith_peer::PeerError::Handshake(
+                "bad piece index".into(),
+            ));
         }
         let path = self.file_path(file_index).unwrap();
         let start = piece_index * self.manifest.piece_size;
@@ -170,7 +180,8 @@ pub fn build_auth(
     password: Option<&str>,
     identity: &locksmith_crypto::Identity,
 ) -> Auth {
-    let nonce = locksmith_crypto::hex_encode(&locksmith_crypto::random_bytes(16).unwrap_or_default());
+    let nonce =
+        locksmith_crypto::hex_encode(&locksmith_crypto::random_bytes(16).unwrap_or_default());
     let swarm_id = manifest.swarm_id.clone();
     match manifest.access.mode {
         AccessModeInfo::Public => Auth {
@@ -217,7 +228,9 @@ impl SwarmService for FileSwarmService {
 
     fn authorize(&self, auth: &Auth) -> std::result::Result<AuthResult, String> {
         let ok = match self.manifest.access.mode {
-            AccessModeInfo::Public => auth.mode == AccessMode::Public || auth.mode == AccessMode::Password,
+            AccessModeInfo::Public => {
+                auth.mode == AccessMode::Public || auth.mode == AccessMode::Password
+            }
             AccessModeInfo::Password => {
                 if auth.mode != AccessMode::Password {
                     false
@@ -231,12 +244,14 @@ impl SwarmService for FileSwarmService {
                 if auth.mode != AccessMode::Restricted {
                     false
                 } else {
-                    let Some(peer_pub) = &auth.peer_ed25519_pub else { return Ok(AuthResult {
-                        ok: false,
-                        reason: Some("missing peer key".into()),
-                        server_nonce: None,
-                        server_sig: None,
-                    }) };
+                    let Some(peer_pub) = &auth.peer_ed25519_pub else {
+                        return Ok(AuthResult {
+                            ok: false,
+                            reason: Some("missing peer key".into()),
+                            server_nonce: None,
+                            server_sig: None,
+                        });
+                    };
                     if !self.manifest.access.allowed_keys.contains(peer_pub) {
                         false
                     } else {
@@ -248,7 +263,11 @@ impl SwarmService for FileSwarmService {
         };
         Ok(AuthResult {
             ok,
-            reason: if ok { None } else { Some("unauthorized".into()) },
+            reason: if ok {
+                None
+            } else {
+                Some("unauthorized".into())
+            },
             server_nonce: None,
             server_sig: None,
         })
@@ -256,7 +275,7 @@ impl SwarmService for FileSwarmService {
 
     async fn fetch_piece_wire(&self, file_index: u32, piece_index: u64) -> PeerResult<Bytes> {
         let plain = self.read_piece_plain(file_index, piece_index).await?;
-        if let Some(key) = &self.content_key {
+        let out = if let Some(key) = &self.content_key {
             let encrypted = locksmith_crypto::session::encrypt_piece(
                 key,
                 self.manifest.swarm_id.as_bytes(),
@@ -266,10 +285,15 @@ impl SwarmService for FileSwarmService {
                 &plain,
             )
             .map_err(|e| locksmith_peer::PeerError::Handshake(e.to_string()))?;
-            Ok(Bytes::from(encrypted))
+            Bytes::from(encrypted)
         } else {
-            Ok(plain)
+            plain
+        };
+        let rate = self.rate.read().clone();
+        if let Some(rate) = rate {
+            rate.throttle_upload(out.len() as u64).await;
         }
+        Ok(out)
     }
 
     fn pex_peers(&self) -> Vec<PexPeerInfo> {
