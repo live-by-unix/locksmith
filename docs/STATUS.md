@@ -42,9 +42,9 @@ Last updated: initial implementation pass.
   fetch + hash verify).
 - **GUI shell** — two shells: (1) `locksmith-core` web dashboard at `/`
   (live progress, controls, seeding, peers; bearer-token auth); (2) a
-  Tauri 2 scaffold at `crates/locksmith-client-gui/src-tauri` driving the
-  engine-backed `gui_*` commands — written but NOT yet compile-verified
-  (requires system webkit + `cargo tauri dev` to build).
+  Tauri 2 desktop app at `crates/locksmith-client-gui/src-tauri`
+  (`cargo tauri build` → `Locksmith.app` + DMG, verified launching on
+  macOS arm64) driving the engine-backed `gui_*` commands.
 - **DHT** — functional but minimal: in-memory only, no persistence, no
   iterative `announce` gossip beyond direct sends, no malicious-peer
   defenses (no bucket eviction on bad RPCs, no RTT tracking).
