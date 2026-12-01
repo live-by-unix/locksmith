@@ -752,14 +752,28 @@ async fn connect_peer(
         runtime.password.as_deref(),
         engine.identity(),
     );
-    let (session, mut events) = connect_as_downloader(
-        addr,
-        engine.identity().clone(),
-        &runtime.manifest.swarm_id,
-        auth,
-        locksmith_protocol::CAP_SESSION_ENCRYPTION | locksmith_protocol::CAP_PEX,
-    )
-    .await?;
+    let caps = locksmith_protocol::CAP_SESSION_ENCRYPTION | locksmith_protocol::CAP_PEX;
+    let swarm_id = runtime.manifest.swarm_id.clone();
+    let (session, mut events) = if engine.config().network.quic_enabled {
+        match locksmith_peer::connect_as_quic(
+            addr,
+            engine.identity().clone(),
+            &swarm_id,
+            auth.clone(),
+            caps,
+        )
+        .await
+        {
+            Ok(x) => x,
+            Err(e) => {
+                debug!(addr=%addr,error=%e,"quic connect failed, falling back to tcp");
+                connect_as_downloader(addr, engine.identity().clone(), &swarm_id, auth, caps)
+                    .await?
+            }
+        }
+    } else {
+        connect_as_downloader(addr, engine.identity().clone(), &swarm_id, auth, caps).await?
+    };
     let node_id = session.peer_node_id().to_string();
 
     // register as scheduler source with peer's claimed bitfield

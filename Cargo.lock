@@ -1647,6 +1647,7 @@ dependencies = [
  "locksmith-crypto",
  "locksmith-protocol",
  "parking_lot",
+ "quinn",
  "rand 0.8.8",
  "rcgen",
  "rustls",

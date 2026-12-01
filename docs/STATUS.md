@@ -35,18 +35,23 @@ Last updated: initial implementation pass.
 
 ## Not implemented / partial
 
-- **QUIC transport** — spec'd, not implemented. TCP+TLS 1.3 only.
-- **GUI shell** — backend command crate is real; the Tauri/webview frontend
-  itself is not built (needs `tauri` app scaffold + system webkit).
+- **QUIC transport** — implemented via quinn (UDP, TLS 1.3, ALPN `lsmq`).
+  `PeerListener::start_quic` shares the TCP port; download dialing tries
+  QUIC first with automatic TCP+TLS fallback (`network.quic_enabled`).
+- **GUI shell** — `locksmith-core` now serves a self-contained web
+  dashboard at `/` (and `/app`): downloads with live progress + controls,
+  swarm seeding, peer list, new-download form. Bearer-token auth on all
+  `/api/v1/*` endpoints; the page prompts for the token once. A native
+  Tauri shell remains future work.
 - **DHT** — functional but minimal: in-memory only, no persistence, no
   iterative `announce` gossip beyond direct sends, no malicious-peer
   defenses (no bucket eviction on bad RPCs, no RTT tracking).
-- **Tracker** — client + minimal in-memory server; no UDP tracker, no
-  scrape-only mode separation, no load balancing beyond round-robin.
-- **LAN discovery** — IPv4 multicast only; beacons are now Ed25519-signed
-  and forged beacons are dropped (IPv6 multicast not implemented).
-- **DHT persistence** — routing table and peer store are in-memory only;
-  nodes re-bootstrap each run.
+- **Tracker** — client + minimal in-memory server (wired into engine
+  announce loops); no UDP tracker or scrape-only mode.
+- **LAN discovery** — dual-stack IPv4+IPv6 multicast; beacons are
+  Ed25519-signed and forged beacons are dropped.
+- **DHT** — routing table + peer store persist to `dht_state.json`
+  (60s atomic snapshots); still no replication/anti-attack hardening.
 - **Multi-file HTTP mirrors** — `{path}` templating and base+relpath
   fallback only; no per-file mirror lists beyond that.
 - **End-to-end encrypted restricted swarms** — restricted auth works, but

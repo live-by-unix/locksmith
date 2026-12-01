@@ -65,7 +65,10 @@ pub type Result<T> = std::result::Result<T, PeerError>;
 /// Generate an ephemeral self-signed cert for TLS. Returns (cert_der, key_der)
 /// usable by rustls. Uses rcgen.
 /// Build a server config from a full PEM cert chain file + key file.
-pub fn build_server_config_pem(cert_path: &std::path::Path, key_path: &std::path::Path) -> Result<Arc<rustls::ServerConfig>> {
+pub fn build_server_config_pem(
+    cert_path: &std::path::Path,
+    key_path: &std::path::Path,
+) -> Result<Arc<rustls::ServerConfig>> {
     ensure_crypto_provider();
     let cert_pem = std::fs::read(cert_path)
         .map_err(|e| PeerError::Tls(format!("read cert {}: {e}", cert_path.display())))?;
@@ -81,10 +84,11 @@ pub fn build_server_config_pem(cert_path: &std::path::Path, key_path: &std::path
     let key = rustls_pemfile::private_key(&mut &key_pem[..])
         .map_err(|e| PeerError::Tls(format!("parse key: {e}")))?
         .ok_or_else(|| PeerError::Tls("no private key in PEM file".into()))?;
-    let config = rustls::ServerConfig::builder()
+    let mut config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| PeerError::Tls(e.to_string()))?;
+    config.alpn_protocols = vec![crate::quic::QUIC_ALPN.to_vec()];
     Ok(Arc::new(config))
 }
 
@@ -119,10 +123,11 @@ fn build_client_config() -> Result<Arc<rustls::ClientConfig>> {
     // Accept any cert: authentication happens at the protocol layer
     // (Ed25519 identity + session encryption). TLS here protects against
     // passive eavesdropping on the wire.
-    let config = rustls::ClientConfig::builder()
+    let mut config = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoVerifier))
         .with_no_client_auth();
+    config.alpn_protocols = vec![crate::quic::QUIC_ALPN.to_vec()];
     Ok(Arc::new(config))
 }
 
@@ -863,6 +868,7 @@ pub struct PeerListener {
 }
 
 impl PeerListener {
+    #[allow(clippy::too_many_arguments)]
     pub async fn bind(
         addr: SocketAddr,
         identity: Arc<Identity>,
@@ -926,6 +932,27 @@ impl PeerListener {
         self.services.lock().remove(swarm_id);
     }
 
+    /// Start a QUIC (UDP) listener sharing this listener's swarm services,
+    /// session/event channels, and connection semaphore. Binds the same
+    /// address/port as the TCP listener (UDP port space is independent).
+    pub async fn start_quic(
+        &self,
+        cert_file: Option<std::path::PathBuf>,
+        key_file: Option<std::path::PathBuf>,
+    ) -> Result<SocketAddr> {
+        quic::spawn_listener(
+            self.local_addr,
+            self.identity.clone(),
+            self.services.clone(),
+            self.sem.clone(),
+            self.session_tx.clone(),
+            self.event_tx.clone(),
+            cert_file,
+            key_file,
+        )
+        .await
+    }
+
     pub fn services(&self) -> Arc<Mutex<HashMap<String, Arc<dyn SwarmService>>>> {
         self.services.clone()
     }
@@ -983,7 +1010,7 @@ async fn handle_inbound(
     // lookup needs swarm_id which arrives in Auth. Our serve_connection takes a
     // single service. Solution: do handshake here, read Auth, then pick service.
     // To keep it simpler: handshake inside a two-phase flow.
-    let mut io: Box<dyn AsyncReadWrite> = if let Some(acc) = tls_acceptor {
+    let io: Box<dyn AsyncReadWrite> = if let Some(acc) = tls_acceptor {
         let tls = acc
             .accept(stream)
             .await
@@ -993,6 +1020,20 @@ async fn handle_inbound(
         Box::new(stream)
     };
 
+    handle_inbound_io(io, addr, identity, services, session_tx, event_tx).await
+}
+
+/// Post-transport session setup shared by TCP/TLS and QUIC inbound streams:
+/// handshake, swarm auth, bitfield exchange, then the session loop.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_inbound_io(
+    mut io: Box<dyn AsyncReadWrite>,
+    addr: SocketAddr,
+    identity: Arc<Identity>,
+    services: Arc<Mutex<HashMap<String, Arc<dyn SwarmService>>>>,
+    session_tx: mpsc::UnboundedSender<Arc<PeerSession>>,
+    event_tx: mpsc::UnboundedSender<PeerEvent>,
+) -> Result<()> {
     // Phase 1: plaintext hello exchange
     let (peer_hello, mut keys, _x) = handshake(
         &mut io,
@@ -1180,6 +1221,9 @@ async fn run_session_boxed(
     let _ = writer.await;
     result
 }
+
+pub mod quic;
+pub use quic::connect_as_quic;
 
 // ---------- client (downloader side) ----------
 

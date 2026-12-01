@@ -10,6 +10,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use axum::extract::{Path as AxPath, State};
 use axum::http::StatusCode;
+use axum::response::Html;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -139,7 +140,16 @@ fn build_router(state: CoreState) -> Router {
         .route("/api/v1/swarms/{id}", delete(unseed_swarm))
         .route("/api/v1/connect", post(connect_peer))
         .layer(axum::middleware::from_fn_with_state(token, require_auth))
+        // Web dashboard (GUI shell). Added after the auth layer so the page
+        // itself loads without credentials; all /api calls still require
+        // the bearer token, which the page prompts for once.
+        .route("/", get(dashboard))
+        .route("/app", get(dashboard))
         .with_state(state)
+}
+
+async fn dashboard() -> Html<&'static str> {
+    Html(include_str!("dashboard.html"))
 }
 
 fn err(e: anyhow::Error) -> Response {

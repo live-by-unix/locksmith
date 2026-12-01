@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Locksmith</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:#0d1117; color:#c9d1d9; margin:0; padding:24px; }
+  h1 { font-size:20px; margin:0 0 4px; } h1 span { color:#58a6ff; }
+  h2 { font-size:14px; margin:28px 0 8px; color:#8b949e; text-transform:uppercase; letter-spacing:.08em; }
+  .card { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px; margin-bottom:16px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:#8b949e; font-weight:600; padding:6px 8px; border-bottom:1px solid #30363d; }
+  td { padding:6px 8px; border-bottom:1px solid #21262d; vertical-align:middle; }
+  .bar { height:8px; background:#21262d; border-radius:4px; overflow:hidden; min-width:120px; }
+  .bar > div { height:100%; background:#238636; transition:width .3s; }
+  button { background:#238636; color:#fff; border:0; border-radius:6px; padding:4px 10px; font:inherit; font-size:12px; cursor:pointer; margin-right:4px; }
+  button.sec { background:#30363d; } button.danger { background:#da3633; }
+  input, select { background:#0d1117; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:6px 8px; font:inherit; font-size:13px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; }
+  .muted { color:#8b949e; font-size:12px; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:11px; background:#21262d; }
+  .pill.active, .pill.seeding { background:#238636; } .pill.paused, .pill.error { background:#da3633; }
+  #tokenBar { display:flex; gap:8px; align-items:center; margin-bottom:16px; }
+</style>
+</head>
+<body>
+<h1><span>◆</span> Locksmith</h1>
+<div class="muted" id="nodeInfo">connecting…</div>
+
+<div id="tokenBar" class="card">
+  <span class="muted">API token:</span>
+  <input id="token" type="password" placeholder="bearer token" size="40">
+  <button onclick="saveToken()">Save</button>
+  <span class="muted" id="tokenState"></span>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">New download</h2>
+  <div class="row">
+    <input id="dlSource" size="48" placeholder="/path/to/file.smith or https://mirror/file.smith">
+    <input id="dlDest" size="30" placeholder="dest dir (optional)">
+    <input id="dlPass" size="16" placeholder="password (optional)">
+    <button onclick="startDownload()">Download</button>
+  </div>
+</div>
+
+<h2>Downloads</h2>
+<div class="card"><table id="downloads"><thead><tr>
+  <th>Name</th><th>State</th><th>Progress</th><th>Peers</th><th></th>
+</tr></thead><tbody></tbody></table></div>
+
+<h2>Seeded swarms</h2>
+<div class="card">
+  <div class="row" style="margin-top:0">
+    <input id="seedManifest" size="48" placeholder="/path/to/file.smith">
+    <input id="seedBase" size="30" placeholder="base dir (optional)">
+    <input id="seedPass" size="16" placeholder="password (optional)">
+    <button onclick="seedSwarm()">Seed</button>
+  </div>
+  <table id="swarms" style="margin-top:12px"><thead><tr>
+    <th>Swarm</th><th>Name</th><th>Files</th><th>Size</th><th></th>
+  </tr></thead><tbody></tbody></table>
+</div>
+
+<h2>Peers</h2>
+<div class="card"><table id="peers"><thead><tr>
+  <th>Node</th><th>Addr</th><th>Swarm</th><th>Alive</th>
+</tr></thead><tbody></tbody></table></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let token = localStorage.getItem('ls_token') || '';
+$('token').value = token;
+$('tokenState').textContent = token ? 'saved' : 'not set';
+function saveToken(){ token = $('token').value.trim(); localStorage.setItem('ls_token', token); $('tokenState').textContent = token ? 'saved' : 'not set'; refresh(); }
+
+async function api(path, opts={}) {
+  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers||{});
+  if (token) opts.headers['Authorization'] = 'Bearer ' + token;
+  const r = await fetch('/api/v1'+path, opts);
+  if (r.status === 204) return null;
+  const j = await r.json().catch(()=>null);
+  if (!r.ok) throw new Error(j && j.error ? j.error : ('HTTP '+r.status));
+  return j;
+}
+const post = (p,b) => api(p,{method:'POST',body:JSON.stringify(b||{})});
+const del = p => api(p,{method:'DELETE'});
+const patch = (p,b) => api(p,{method:'PATCH',body:JSON.stringify(b)});
+
+function fmtBytes(n){ if(!n) return '0 B'; const u=['B','KiB','MiB','GiB','TiB']; let i=0; while(n>=1024&&i<u.length-1){n/=1024;i++;} return n.toFixed(i?1:0)+' '+u[i]; }
+
+async function refresh(){
+  try {
+    const st = await api('/status');
+    $('nodeInfo').textContent = 'node '+(st.node_id||'?').slice(0,12)+'… · '+(st.listen||'no listener')+' · '+st.peers+' peers · '+st.downloads+' downloads';
+  } catch(e){ $('nodeInfo').textContent = 'status: '+e.message; }
+  try {
+    const ds = await api('/downloads');
+    const tb = document.querySelector('#downloads tbody'); tb.innerHTML='';
+    for (const d of ds) {
+      const pct = d.total_bytes ? Math.round(d.verified_bytes*100/d.total_bytes) : 0;
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${esc(d.name)}<div class="muted">${esc(d.id.slice(0,8))}…</div></td>
+        <td><span class="pill ${esc(d.state)}">${esc(d.state)}</span></td>
+        <td><div class="bar"><div style="width:${pct}%"></div></div>
+            <div class="muted">${pct}% · ${d.completed_pieces}/${d.total_pieces} pieces · ${fmtBytes(d.verified_bytes)}/${fmtBytes(d.total_bytes)}</div></td>
+        <td class="muted">—</td><td></td>`;
+      const btns = tr.lastElementChild;
+      if (d.state==='active') btns.innerHTML += `<button class="sec" onclick="ctl('${d.id}','pause')">Pause</button>`;
+      if (d.state==='paused') btns.innerHTML += `<button onclick="ctl('${d.id}','resume')">Resume</button>`;
+      if (d.state==='active'||d.state==='paused') btns.innerHTML += `<button class="danger" onclick="ctl('${d.id}','cancel')">Cancel</button>`;
+      btns.innerHTML += `<button class="sec" onclick="delDl('${d.id}')">Remove</button>`;
+      tb.appendChild(tr);
+    }
+    if (!ds.length) tb.innerHTML = '<tr><td colspan="5" class="muted">no downloads</td></tr>';
+  } catch(e){}
+  try {
+    const ss = await api('/swarms');
+    const tb = document.querySelector('#swarms tbody'); tb.innerHTML='';
+    for (const s of ss) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td class="muted">${esc(s.swarm_id.slice(0,8))}…</td><td>${esc(s.name)}</td>
+        <td>${s.files}</td><td>${fmtBytes(s.total_bytes)}</td><td><button class="danger" onclick="unseed('${s.swarm_id}')">Unseed</button></td>`;
+      tb.appendChild(tr);
+    }
+    if (!ss.length) tb.innerHTML = '<tr><td colspan="5" class="muted">nothing seeded</td></tr>';
+  } catch(e){}
+  try {
+    const ps = await api('/peers');
+    const tb = document.querySelector('#peers tbody'); tb.innerHTML='';
+    for (const p of ps) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td class="muted">${esc(p.node_id.slice(0,12))}…</td><td>${esc(p.addr)}</td>
+        <td class="muted">${esc(p.swarm_id||'—')}</td><td>${p.alive?'✓':'✗'}</td>`;
+      tb.appendChild(tr);
+    }
+    if (!ps.length) tb.innerHTML = '<tr><td colspan="4" class="muted">no connected peers</td></tr>';
+  } catch(e){}
+}
+function esc(s){ return String(s??'').replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+async function ctl(id,a){ try{ await patch('/downloads/'+id,{action:a}); }catch(e){alert(e.message)} refresh(); }
+async function delDl(id){ try{ await del('/downloads/'+id); }catch(e){alert(e.message)} refresh(); }
+async function startDownload(){
+  const body = {source:$('dlSource').value.trim()};
+  if ($('dlDest').value.trim()) body.dest=$('dlDest').value.trim();
+  if ($('dlPass').value) body.password=$('dlPass').value;
+  try{ await post('/downloads',body); $('dlSource').value=''; }catch(e){alert(e.message)} refresh();
+}
+async function seedSwarm(){
+  const body = {manifest:$('seedManifest').value.trim()};
+  if ($('seedBase').value.trim()) body.base_dir=$('seedBase').value.trim();
+  if ($('seedPass').value) body.password=$('seedPass').value;
+  try{ await post('/swarms',body); $('seedManifest').value=''; }catch(e){alert(e.message)} refresh();
+}
+async function unseed(id){ try{ await del('/swarms/'+id); }catch(e){alert(e.message)} refresh(); }
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

@@ -113,6 +113,17 @@ impl Engine {
             None
         };
 
+        // QUIC listener shares the TCP listener's port (UDP namespace).
+        if let Some(l) = &listener {
+            if config.network.quic_enabled {
+                let (cf, kf) = tls_paths(&config);
+                match l.start_quic(cf, kf).await {
+                    Ok(addr) => info!(%addr, "quic listener up"),
+                    Err(e) => warn!(error=%e, "quic listener failed to start"),
+                }
+            }
+        }
+
         let rate = RateLimiter::new(
             config.bandwidth.download_limit,
             config.bandwidth.upload_limit,
@@ -353,7 +364,13 @@ impl Engine {
 
         if cfg.dht_enabled {
             let bind: SocketAddr = "0.0.0.0:0".parse().unwrap();
-            match Dht::start(bind, &self.inner.identity.public_key_hex(), Some(self.inner.config.data_dir.join("dht_state.json"))).await {
+            match Dht::start(
+                bind,
+                &self.inner.identity.public_key_hex(),
+                Some(self.inner.config.data_dir.join("dht_state.json")),
+            )
+            .await
+            {
                 Ok((dht, mut rx)) => {
                     let dht = Arc::new(dht);
                     info!(node=%dht.node_id(), addr=%dht.listen_addr(), "dht started");
