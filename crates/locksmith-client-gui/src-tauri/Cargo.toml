@@ -19,7 +19,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 anyhow = "1"
 locksmith-client-gui-lib = { path = ".." }
-locksmith-config = { path = "../../crates/locksmith-config" }
+locksmith-config = { path = "../../../crates/locksmith-config" }
 
 # Standalone crate: do not join the parent cargo workspace.
 [workspace]
