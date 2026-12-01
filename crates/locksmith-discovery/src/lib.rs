@@ -16,8 +16,10 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-/// Well-known multicast group/port for LAN discovery.
+/// Well-known multicast group/port for LAN discovery (IPv4).
 pub const MULTICAST_ADDR: &str = "239.77.77.77:7846";
+/// IPv6 link-local multicast equivalent.
+pub const MULTICAST_ADDR_V6: &str = "[ff02::77:46]:7846";
 const BEACON_INTERVAL: Duration = Duration::from_secs(10);
 const GROUP_TTL: u32 = 1; // link-local only
 
@@ -103,93 +105,126 @@ impl LanDiscovery {
     }
 
     async fn spawn(&self) -> Result<()> {
-        let bind: SocketAddr = "0.0.0.0:0".parse()?;
-        let sock = UdpSocket::bind(bind).await?;
-        sock.set_broadcast(true)?;
-
-        // Join the multicast group on all IPv4 interfaces.
-        let mcast: SocketAddr = MULTICAST_ADDR.parse()?;
-        if let std::net::IpAddr::V4(v4) = mcast.ip() {
-            let _ = sock.join_multicast_v4(v4, std::net::Ipv4Addr::UNSPECIFIED);
+        // IPv4 socket
+        let bind4: SocketAddr = "0.0.0.0:0".parse()?;
+        let sock4 = UdpSocket::bind(bind4).await?;
+        sock4.set_broadcast(true)?;
+        let mcast4: SocketAddr = MULTICAST_ADDR.parse()?;
+        if let std::net::IpAddr::V4(v4) = mcast4.ip() {
+            let _ = sock4.join_multicast_v4(v4, std::net::Ipv4Addr::UNSPECIFIED);
         }
-        let _ = sock.set_multicast_ttl_v4(GROUP_TTL);
+        let _ = sock4.set_multicast_ttl_v4(GROUP_TTL);
+        spawn_socket_tasks(
+            Arc::new(sock4),
+            mcast4,
+            self.node_id.clone(),
+            self.listen_addr,
+            self.swarms.clone(),
+            self.identity.clone(),
+            self.tx.clone(),
+        );
 
-        let sock = Arc::new(sock);
-        let swarms_tx = self.swarms.clone();
-        let node_id = self.node_id.clone();
-        let listen = self.listen_addr;
-        let tx = self.tx.clone();
-        let identity = self.identity.clone();
-
-        // Receiver loop.
-        {
-            let sock = sock.clone();
-            let tx = tx.clone();
-            let my_id = node_id.clone();
-            tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                loop {
-                    match sock.recv_from(&mut buf).await {
-                        Ok((n, _src)) => {
-                            if let Ok(b) = serde_json::from_slice::<Beacon>(&buf[..n]) {
-                                if b.magic != BEACON_MAGIC || b.node_id == my_id {
-                                    continue;
-                                }
-                                // Require a valid Ed25519 signature over the
-                                // beacon payload; unsigned/forged beacons are
-                                // dropped.
-                                let ok = !b.sig.is_empty()
-                                    && !b.pubkey.is_empty()
-                                    && locksmith_crypto::identity::verify_signature(
-                                        &b.pubkey,
-                                        &beacon_payload(&b),
-                                        &b.sig,
-                                    )
-                                    .unwrap_or(false);
-                                if !ok {
-                                    continue;
-                                }
-                                if let Ok(addr) = b.listen.parse::<SocketAddr>() {
-                                    let _ = tx.send(DiscoveryEvent::Peer {
-                                        node_id: b.node_id,
-                                        addr,
-                                        swarms: b.swarms,
-                                    });
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            warn!(error=%e, "lan discovery recv error");
-                            tokio::time::sleep(Duration::from_secs(1)).await;
-                        }
+        // IPv6 socket (best-effort; ignored where IPv6 is unavailable)
+        if let Ok(bind6) = "[::]:0".parse::<SocketAddr>() {
+            if let Ok(sock6) = UdpSocket::bind(bind6).await {
+                if let Ok(mcast6) = MULTICAST_ADDR_V6.parse::<SocketAddr>() {
+                    if let std::net::IpAddr::V6(v6) = mcast6.ip() {
+                        let _ = sock6.join_multicast_v6(&v6, 0);
                     }
+                    // hop limit defaults are fine for link-local scope
+                    spawn_socket_tasks(
+                        Arc::new(sock6),
+                        mcast6,
+                        self.node_id.clone(),
+                        self.listen_addr,
+                        self.swarms.clone(),
+                        self.identity.clone(),
+                        self.tx.clone(),
+                    );
                 }
-            });
-        }
-
-        // Beacon loop.
-        tokio::spawn(async move {
-            let dest: SocketAddr = MULTICAST_ADDR.parse().unwrap();
-            loop {
-                let mut beacon = Beacon {
-                    magic: BEACON_MAGIC,
-                    node_id: node_id.clone(),
-                    listen: listen.to_string(),
-                    swarms: swarms_tx.read().clone(),
-                    ts: chrono::Utc::now().timestamp(),
-                    pubkey: String::new(),
-                    sig: String::new(),
-                };
-                beacon.pubkey = identity.public_key_hex();
-                beacon.sig = identity.sign_hex(&beacon_payload(&beacon));
-                if let Ok(data) = serde_json::to_vec(&beacon) {
-                    if let Err(e) = sock.send_to(&data, dest).await {
-                        debug!(error=%e, "lan beacon send failed");
-                    }
-                }
-                tokio::time::sleep(BEACON_INTERVAL).await;
             }
-        });
+        }
         Ok(())
     }
+}
+
+/// Receiver + beacon loops for one multicast socket.
+#[allow(clippy::too_many_arguments)]
+fn spawn_socket_tasks(
+    sock: Arc<UdpSocket>,
+    dest: SocketAddr,
+    node_id: String,
+    listen: SocketAddr,
+    swarms_tx: Arc<RwLock<Vec<String>>>,
+    identity: std::sync::Arc<locksmith_crypto::Identity>,
+    tx: mpsc::UnboundedSender<DiscoveryEvent>,
+) {
+    // Receiver loop.
+    {
+        let sock = sock.clone();
+        let tx = tx.clone();
+        let my_id = node_id.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, _src)) => {
+                        if let Ok(b) = serde_json::from_slice::<Beacon>(&buf[..n]) {
+                            if b.magic != BEACON_MAGIC || b.node_id == my_id {
+                                continue;
+                            }
+                            // Require a valid Ed25519 signature over the
+                            // beacon payload; unsigned/forged beacons are
+                            // dropped.
+                            let ok = !b.sig.is_empty()
+                                && !b.pubkey.is_empty()
+                                && locksmith_crypto::identity::verify_signature(
+                                    &b.pubkey,
+                                    &beacon_payload(&b),
+                                    &b.sig,
+                                )
+                                .unwrap_or(false);
+                            if !ok {
+                                continue;
+                            }
+                            if let Ok(addr) = b.listen.parse::<SocketAddr>() {
+                                let _ = tx.send(DiscoveryEvent::Peer {
+                                    node_id: b.node_id,
+                                    addr,
+                                    swarms: b.swarms,
+                                });
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!(error=%e, "lan discovery recv error");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        });
+    }
+
+    // Beacon loop.
+    tokio::spawn(async move {
+        loop {
+            let mut beacon = Beacon {
+                magic: BEACON_MAGIC,
+                node_id: node_id.clone(),
+                listen: listen.to_string(),
+                swarms: swarms_tx.read().clone(),
+                ts: chrono::Utc::now().timestamp(),
+                pubkey: String::new(),
+                sig: String::new(),
+            };
+            beacon.pubkey = identity.public_key_hex();
+            beacon.sig = identity.sign_hex(&beacon_payload(&beacon));
+            if let Ok(data) = serde_json::to_vec(&beacon) {
+                if let Err(e) = sock.send_to(&data, dest).await {
+                    debug!(error=%e, "lan beacon send failed");
+                }
+            }
+            tokio::time::sleep(BEACON_INTERVAL).await;
+        }
+    });
 }

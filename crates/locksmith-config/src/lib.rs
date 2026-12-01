@@ -78,6 +78,12 @@ pub struct NetworkConfig {
     pub trackers: Vec<String>,
     #[serde(default)]
     pub known_peers: Vec<String>,
+    /// Optional PEM cert chain + key for real CA-issued TLS (empty =
+    /// self-signed generated at startup).
+    #[serde(default)]
+    pub tls_cert_file: String,
+    #[serde(default)]
+    pub tls_key_file: String,
     #[serde(default)]
     pub limits: NetworkLimits,
 }
@@ -104,6 +110,8 @@ impl Default for NetworkConfig {
             dht_bootstrap: vec![],
             trackers: vec![],
             known_peers: vec![],
+            tls_cert_file: String::new(),
+            tls_key_file: String::new(),
             limits: NetworkLimits::default(),
         }
     }

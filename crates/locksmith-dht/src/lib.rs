@@ -223,6 +223,13 @@ pub enum DhtEvent {
     },
 }
 
+/// On-disk snapshot for DHT persistence.
+#[derive(Debug, Serialize, Deserialize, Default)]
+struct DhtSnapshot {
+    nodes: Vec<DhtNode>,
+    peers: std::collections::HashMap<String, Vec<DhtPeer>>,
+}
+
 /// A running DHT node.
 pub struct Dht {
     socket: Arc<UdpSocket>,
@@ -232,6 +239,8 @@ pub struct Dht {
     peer_store: Arc<DashMap<String, Vec<DhtPeer>>>,
     pending: Arc<DashMap<String, tokio::sync::oneshot::Sender<Msg>>>,
     event_tx: mpsc::UnboundedSender<DhtEvent>,
+    /// Optional path for periodic state snapshots (routing + peer store).
+    persist_path: Option<std::path::PathBuf>,
 }
 
 impl Dht {
@@ -239,21 +248,72 @@ impl Dht {
     pub async fn start(
         listen: SocketAddr,
         pubkey_hex: &str,
+        persist_path: Option<std::path::PathBuf>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<DhtEvent>)> {
         let socket = UdpSocket::bind(listen).await?;
         let my_id = node_id_from_pubkey(pubkey_hex);
         let my_id_hex = hex32(&my_id);
         let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let routing = Arc::new(RwLock::new(RoutingTable::new(my_id)));
+        let peer_store: Arc<DashMap<String, Vec<DhtPeer>>> = Arc::new(DashMap::new());
+        if let Some(path) = &persist_path {
+            if let Ok(bytes) = std::fs::read(path) {
+                if let Ok(snap) = serde_json::from_slice::<DhtSnapshot>(&bytes) {
+                    for n in snap.nodes {
+                        routing.write().insert(n);
+                    }
+                    for (k, v) in snap.peers {
+                        peer_store.insert(k, v);
+                    }
+                }
+            }
+        }
         let dht = Dht {
             socket: Arc::new(socket),
             my_id_hex,
-            routing: Arc::new(RwLock::new(RoutingTable::new(my_id))),
-            peer_store: Arc::new(DashMap::new()),
+            routing,
+            peer_store,
             pending: Arc::new(DashMap::new()),
             event_tx,
+            persist_path,
         };
         dht.spawn_loop();
+        dht.spawn_persister();
         Ok((dht, event_rx))
+    }
+
+    fn spawn_persister(&self) {
+        if self.persist_path.is_none() {
+            return;
+        }
+        // Safety: we only need the fields, clone them into the task.
+        let routing = self.routing.clone();
+        let peer_store = self.peer_store.clone();
+        let path = self.persist_path.clone().unwrap();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                iv.tick().await;
+                let nodes: Vec<DhtNode> = {
+                    let r = routing.read();
+                    r.buckets
+                        .iter()
+                        .flat_map(|b| b.nodes.iter().cloned())
+                        .collect()
+                };
+                let peers: std::collections::HashMap<String, Vec<DhtPeer>> = peer_store
+                    .iter()
+                    .map(|e| (e.key().clone(), e.value().clone()))
+                    .collect();
+                let snap = DhtSnapshot { nodes, peers };
+                if let Ok(bytes) = serde_json::to_vec(&snap) {
+                    let tmp = path.with_extension("tmp");
+                    if std::fs::write(&tmp, &bytes).is_ok() {
+                        let _ = std::fs::rename(&tmp, &path);
+                    }
+                }
+            }
+        });
     }
 
     pub fn node_id(&self) -> &str {

@@ -65,6 +65,17 @@ struct EngineInner {
     rate: Arc<RateLimiter>,
 }
 
+/// Resolve configured TLS cert/key paths (both must be set to take effect).
+fn tls_paths(cfg: &EngineConfig) -> (Option<std::path::PathBuf>, Option<std::path::PathBuf>) {
+    let c = cfg.network.tls_cert_file.trim();
+    let k = cfg.network.tls_key_file.trim();
+    if c.is_empty() || k.is_empty() {
+        (None, None)
+    } else {
+        (Some(c.into()), Some(k.into()))
+    }
+}
+
 impl Engine {
     /// Open (or create) the engine: storage, identity, listener.
     pub async fn open(config: EngineConfig) -> Result<Self> {
@@ -91,6 +102,8 @@ impl Engine {
                 config.network.limits.max_connections,
                 session_tx.clone(),
                 event_tx.clone(),
+                tls_paths(&config).0,
+                tls_paths(&config).1,
             )
             .await
             .context("bind peer listener")?;
@@ -340,7 +353,7 @@ impl Engine {
 
         if cfg.dht_enabled {
             let bind: SocketAddr = "0.0.0.0:0".parse().unwrap();
-            match Dht::start(bind, &self.inner.identity.public_key_hex()).await {
+            match Dht::start(bind, &self.inner.identity.public_key_hex(), Some(self.inner.config.data_dir.join("dht_state.json"))).await {
                 Ok((dht, mut rx)) => {
                     let dht = Arc::new(dht);
                     info!(node=%dht.node_id(), addr=%dht.listen_addr(), "dht started");

@@ -64,6 +64,30 @@ pub type Result<T> = std::result::Result<T, PeerError>;
 
 /// Generate an ephemeral self-signed cert for TLS. Returns (cert_der, key_der)
 /// usable by rustls. Uses rcgen.
+/// Build a server config from a full PEM cert chain file + key file.
+pub fn build_server_config_pem(cert_path: &std::path::Path, key_path: &std::path::Path) -> Result<Arc<rustls::ServerConfig>> {
+    ensure_crypto_provider();
+    let cert_pem = std::fs::read(cert_path)
+        .map_err(|e| PeerError::Tls(format!("read cert {}: {e}", cert_path.display())))?;
+    let key_pem = std::fs::read(key_path)
+        .map_err(|e| PeerError::Tls(format!("read key {}: {e}", key_path.display())))?;
+    let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut &cert_pem[..])
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| PeerError::Tls(format!("parse cert: {e}")))?;
+    if certs.is_empty() {
+        return Err(PeerError::Tls("no certificates in PEM file".into()));
+    }
+    let key = rustls_pemfile::private_key(&mut &key_pem[..])
+        .map_err(|e| PeerError::Tls(format!("parse key: {e}")))?
+        .ok_or_else(|| PeerError::Tls("no private key in PEM file".into()))?;
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| PeerError::Tls(e.to_string()))?;
+    Ok(Arc::new(config))
+}
+
 pub fn generate_self_signed_cert(cn: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     let cert = rcgen::generate_simple_self_signed(vec![cn.to_string()])
         .map_err(|e| PeerError::Tls(e.to_string()))?;
@@ -846,10 +870,17 @@ impl PeerListener {
         max_connections: usize,
         session_tx: mpsc::UnboundedSender<Arc<PeerSession>>,
         event_tx: mpsc::UnboundedSender<PeerEvent>,
+        tls_cert_file: Option<std::path::PathBuf>,
+        tls_key_file: Option<std::path::PathBuf>,
     ) -> Result<Self> {
         let tls_acceptor = if use_tls {
-            let (cert, key) = generate_self_signed_cert("locksmith.local")?;
-            let cfg = build_server_config(&cert, &key)?;
+            let cfg = match (&tls_cert_file, &tls_key_file) {
+                (Some(c), Some(k)) => build_server_config_pem(c, k)?,
+                _ => {
+                    let (cert, key) = generate_self_signed_cert("locksmith.local")?;
+                    build_server_config(&cert, &key)?
+                }
+            };
             Some(TlsAcceptor::from(cfg))
         } else {
             None
