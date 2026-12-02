@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-client-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1383,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-client-gui-lib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "locksmith-config",
@@ -1399,7 +1399,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-client-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -1413,7 +1413,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-core-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-crypto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-demo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-dht"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-discovery"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-http"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1597,7 +1597,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-integration-tests"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "hex",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-manifest"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-peer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-pex"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "parking_lot",
@@ -1681,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "futures",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-scheduler"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "dashmap",
@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "locksmith-tracker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
