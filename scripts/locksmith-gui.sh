@@ -5,7 +5,7 @@ set -eu
 
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BIN=""
-for c in "$DIR/locksmith-core" "$DIR/../locksmith-core" "$DIR/../../target/release/locksmith-core" "$DIR/../../target/debug/locksmith-core"; do
+for c in "$DIR/locksmith-core" "$DIR/../locksmith-core" "$DIR/../target/release/locksmith-core" "$DIR/../target/debug/locksmith-core"; do
     [ -x "$c" ] && BIN="$c" && break
 done
 [ -n "$BIN" ] || { echo "locksmith-core binary not found next to this script" >&2; exit 1; }
