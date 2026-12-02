@@ -73,6 +73,8 @@
 <script>
 const $ = id => document.getElementById(id);
 let token = localStorage.getItem('ls_token') || '';
+const qp = new URLSearchParams(location.search).get('token');
+if (qp) { token = qp; localStorage.setItem('ls_token', token); history.replaceState(null,'',location.pathname); }
 $('token').value = token;
 $('tokenState').textContent = token ? 'saved' : 'not set';
 function saveToken(){ token = $('token').value.trim(); localStorage.setItem('ls_token', token); $('tokenState').textContent = token ? 'saved' : 'not set'; refresh(); }
